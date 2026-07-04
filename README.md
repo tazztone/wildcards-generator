@@ -33,7 +33,7 @@ A powerful, standalone Single Page Application (SPA) for organizing, managing, a
 │   ├── yaml.js             # YAML serialization / deserialization
 │   └── templates.js        # Hybrid prompt template engine
 ├── docs/
-│   ├── AGENTS.md           # Architecture deep-dive and developer guidelines
+│   ├── DEVELOPER_GUIDE.md  # Architecture deep-dive and developer guidelines
 │   ├── TESTING.md          # Playwright test suite instructions
 │   └── LLM_API_docs.md     # OpenRouter API reference
 └── assets/
@@ -71,10 +71,10 @@ This app is the **expansion** half of the wildcard workflow. Use [wildcards-gen]
 
 ## Documentation
 
-- **[Architecture & Developer Guide](docs/AGENTS.md)**
+- **[Architecture & Developer Guide](docs/DEVELOPER_GUIDE.md)**
 - **[Testing](docs/TESTING.md)**
 - **[LLM API Reference](docs/LLM_API_docs.md)**
 
 ## Contributing
 
-Contributions are welcome. Converting to a framework is not a goal — the project intentionally stays vanilla and lightweight. See [AGENTS.md](docs/AGENTS.md) for strict architectural rules.
+Contributions are welcome. Converting to a framework is not a goal — the project intentionally stays vanilla and lightweight. See [DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) for strict architectural rules.
