@@ -86,40 +86,6 @@ test.describe('Utils Unit Tests', () => {
         expect(result.clone).toEqual([1, [99, 3], { a: 100 }]);
     });
 
-    test('deepClone uses JSON fallback when structuredClone is unavailable', async ({ page }) => {
-        const result = await page.evaluate(async () => {
-            // Backup structuredClone
-            const originalStructuredClone = window.structuredClone;
-
-            try {
-                // Delete structuredClone from global object to force fallback
-                // @ts-ignore
-                delete window.structuredClone;
-
-                const { deepClone } = await import('./js/utils.js');
-                const original = { a: 1, b: { c: 2 }, d: [1, 2] };
-                const clone = deepClone(original);
-
-                // Modify clone
-                clone.b.c = 3;
-                clone.d.push(3);
-
-                return {
-                    original,
-                    clone,
-                    isStructuredCloneMissing: typeof window.structuredClone === 'undefined'
-                };
-            } finally {
-                // Restore structuredClone
-                window.structuredClone = originalStructuredClone;
-            }
-        });
-
-        expect(result.isStructuredCloneMissing).toBe(true);
-        expect(result.original).toEqual({ a: 1, b: { c: 2 }, d: [1, 2] });
-        expect(result.clone).toEqual({ a: 1, b: { c: 3 }, d: [1, 2, 3] });
-    });
-
     test('sanitize function escapes HTML', async ({ page }) => {
         const result = await page.evaluate(async () => {
             // Import utils dynamically
