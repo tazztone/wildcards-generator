@@ -98,6 +98,36 @@ test.describe('API Logic Tests', () => {
         expect(result).toEqual(["itemA", "itemB"]);
     });
 
+    test('should extract partial data from truncated Gemini response', async ({ page }) => {
+        const result = await page.evaluate(() => {
+            document.body.innerHTML = `<select id="api-endpoint"><option value="gemini" selected>Gemini</option></select>`;
+            const mockResponse = {
+                candidates: [{
+                    content: {
+                        parts: [{ text: "[\"item1\", \"item2\", " }]
+                    }
+                }]
+            };
+            return window.Api._parseResponse(mockResponse);
+        });
+        expect(result).toEqual(["item1", "item2"]);
+    });
+
+    test('should extract partial object from truncated OpenRouter response', async ({ page }) => {
+        const result = await page.evaluate(() => {
+            document.body.innerHTML = `<select id="api-endpoint"><option value="openrouter" selected>OpenRouter</option></select>`;
+            const mockResponse = {
+                choices: [{
+                    message: {
+                        content: '{"wildcards": ["w1", "w2", '
+                    }
+                }]
+            };
+            return window.Api._parseResponse(mockResponse);
+        });
+        expect(result).toEqual(["w1", "w2"]);
+    });
+
     // --- New Tests for testConnection ---
 
     test('should handle API errors gracefully during connection test', async ({ page }) => {

@@ -878,10 +878,94 @@ Return a JSON array with your classifications. Be concise.`;
         return content;
     },
 
+    _extractPartialJson(str) {
+        const fixedStr = str.trim();
+        if (!fixedStr) return null;
+
+        let closeChars = '';
+        let inString = false;
+        let escape = false;
+
+        for (let i = 0; i < fixedStr.length; i++) {
+            const c = fixedStr[i];
+            if (inString) {
+                if (escape) escape = false;
+                else if (c === '\\') escape = true;
+                else if (c === '"') inString = false;
+            } else {
+                if (c === '"') inString = true;
+                else if (c === '{') closeChars = '}' + closeChars;
+                else if (c === '[') closeChars = ']' + closeChars;
+                else if (c === '}') closeChars = closeChars.replace(/^}/, '');
+                else if (c === ']') closeChars = closeChars.replace(/^]/, '');
+            }
+        }
+
+        let attemptStr = fixedStr;
+        if (inString) attemptStr += '"';
+
+        // Remove trailing commas before appending close brackets
+        attemptStr = attemptStr.replace(/,\s*$/, '');
+        attemptStr += closeChars;
+
+        // Remove internal trailing commas right before closing brackets/braces
+        // Done by removing a comma and any whitespace before a bracket/brace
+        // ONLY if it's not inside a string literal.
+        // It's safer to just do a quick loop from the end instead of regex.
+        // Let's use a regex that avoids modifying string contents by looking for
+        // trailing commas right before the closing characters we just appended.
+        // Actually, replacing inner trailing commas safely requires a mini-parser.
+        // For partial recovery, a simpler regex that replaces `, ]` and `, }` is risky.
+        // The safest fallback is parsing and ignoring the internal commas or removing only commas that are part of the structure.
+
+        let cleanedStr = '';
+        let insideString = false;
+        let isEscaped = false;
+
+        for (let i = 0; i < attemptStr.length; i++) {
+            const char = attemptStr[i];
+
+            if (insideString) {
+                if (isEscaped) {
+                    isEscaped = false;
+                } else if (char === '\\') {
+                    isEscaped = true;
+                } else if (char === '"') {
+                    insideString = false;
+                }
+                cleanedStr += char;
+            } else {
+                if (char === '"') {
+                    insideString = true;
+                    cleanedStr += char;
+                } else if (char === ',' && i < attemptStr.length - 1) {
+                    // Check next non-whitespace char
+                    let nextCharIdx = i + 1;
+                    while (nextCharIdx < attemptStr.length && /\s/.test(attemptStr[nextCharIdx])) {
+                        nextCharIdx++;
+                    }
+                    if (nextCharIdx < attemptStr.length && (attemptStr[nextCharIdx] === ']' || attemptStr[nextCharIdx] === '}')) {
+                        // Skip the comma
+                    } else {
+                        cleanedStr += char;
+                    }
+                } else {
+                    cleanedStr += char;
+                }
+            }
+        }
+
+        try {
+            return JSON.parse(cleanedStr);
+        } catch (e) {
+            return null;
+        }
+    },
+
     _parseResponse(result, schema) {
-        // TODO: Implement graceful extraction of partial data from malformed responses
         const endpoint = document.getElementById('api-endpoint').value;
         let contentStr = '';
+        let content = null;
 
         try {
             if (endpoint === 'gemini') {
@@ -896,7 +980,16 @@ Return a JSON array with your classifications. Be concise.`;
                 throw new Error("Empty response content");
             }
 
-            const content = JSON.parse(contentStr);
+            try {
+                content = JSON.parse(contentStr);
+            } catch (jsonErr) {
+                // If parsing fails, try graceful extraction of partial data
+                content = this._extractPartialJson(contentStr);
+                if (!content) {
+                    throw jsonErr; // Re-throw original error if partial extraction fails
+                }
+                console.warn("Successfully extracted partial JSON data from a malformed response.");
+            }
 
             if (content && schema) {
                 const { isValid, errors } = validate(content, schema);
