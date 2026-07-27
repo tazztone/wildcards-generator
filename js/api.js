@@ -58,6 +58,10 @@ export const Api = {
      * Standard recursive retry wrapper around the fetch call with exponential backoff.
      */
     async _fetchWithRetry(url, options, payload = null, maxRetries = 3, attempt = 0, logHook = null) {
+        if (!navigator.onLine) {
+            throw new Error("No internet connection detected. Please check your network and try again.");
+        }
+
         let logId = null;
         if (logHook && payload) {
             logId = logHook.logRequest(url, payload, options.headers);
