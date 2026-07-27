@@ -18,7 +18,7 @@ test.describe('API Logic Tests', () => {
             `;
             const result = window.Api._prepareRequest('System Prompt', 'User Prompt');
             if (!result.url.includes('generativelanguage.googleapis.com')) throw new Error('Wrong URL for Gemini');
-            if (!result.url.includes('key=test-key')) throw new Error('API Key missing in URL');
+            if (result.headers['x-goog-api-key'] !== 'test-key') throw new Error('API Key missing in headers');
             if (result.payload.contents[0].parts[0].text !== 'System Prompt') throw new Error('System prompt missing');
         });
     });
@@ -133,8 +133,8 @@ test.describe('API Logic Tests', () => {
     test('should test connection successfully for Gemini', async ({ page }) => {
         await page.evaluate(async () => {
             const originalFetch = window.fetch;
-            window.fetch = async (url) => {
-                if (url.includes('generativelanguage.googleapis.com') && url.includes('key=valid-key')) {
+            window.fetch = async (url, options) => {
+                if (url.includes('generativelanguage.googleapis.com') && options && options.headers && options.headers['x-goog-api-key'] === 'valid-key') {
                     return {
                         ok: true,
                         json: async () => ({ models: [{ name: 'gemini-1.5-flash' }] })
