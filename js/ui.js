@@ -5,7 +5,6 @@ import { Api } from './api.js';
 import { Logger } from './logger.js';
 
 // TODO: Implement virtual scrolling for large wildcard collections (1000+ items)
-// TODO: Add ARIA live regions for dynamic content updates (screen reader support)
 
 // TODO: Add skeleton loading states for async operations
 
@@ -116,6 +115,16 @@ export const UI = {
             guidanceCloseBtn: document.getElementById('guidance-close-btn'),
             guidanceDontShowAgain: document.getElementById('guidance-dont-show-again'),
         };
+
+        // Accessibility improvements
+        if (this.elements.searchResultsCount) {
+            this.elements.searchResultsCount.setAttribute('aria-live', 'polite');
+            this.elements.searchResultsCount.setAttribute('aria-atomic', 'true');
+        }
+        if (this.elements.statsBar) {
+            this.elements.statsBar.setAttribute('aria-live', 'polite');
+            this.elements.statsBar.setAttribute('aria-atomic', 'true');
+        }
 
         // Search Handlers
         if (this.elements.search) {
@@ -1747,9 +1756,11 @@ export const UI = {
 
             const loadingInd = clone.querySelector('.loading-indicator');
             loadingInd.id = p.loadingId || `loading-${p.id}`;
+            loadingInd.setAttribute('aria-live', 'polite');
 
             const errorInd = clone.querySelector('.error-indicator');
             errorInd.id = p.errorId || `error-${p.id}`;
+            errorInd.setAttribute('aria-live', 'assertive');
 
             // Tip
             if (p.showTip) {
@@ -1892,6 +1903,8 @@ export const UI = {
                 emptyState = document.createElement('div');
                 emptyState.id = 'search-empty-state';
                 emptyState.className = 'text-center p-8 text-gray-500 animate-fade-in';
+                emptyState.setAttribute('aria-live', 'polite');
+                emptyState.setAttribute('aria-atomic', 'true');
                 emptyState.innerHTML = `
                     <div class="text-4xl mb-2 opacity-50">🔍</div>
                     <p class="text-lg">No wildcards found for "<span class="font-bold text-gray-400 search-term"></span>"</p>
@@ -2818,6 +2831,7 @@ export const UI = {
             if (!dialogToastContainer) {
                 dialogToastContainer = document.createElement('div');
                 dialogToastContainer.className = 'dialog-toast-container toast-container';
+                dialogToastContainer.setAttribute('aria-live', 'polite');
                 openDialog.appendChild(dialogToastContainer);
             }
             dialogToastContainer.appendChild(toast);
@@ -3111,7 +3125,7 @@ export const UI = {
         </button>
         
         <!-- AI Progress Display -->
-        <div id="ai-progress-container" class="hidden bg-gray-900/50 rounded p-3 border border-gray-700 space-y-2">
+        <div id="ai-progress-container" class="hidden bg-gray-900/50 rounded p-3 border border-gray-700 space-y-2" aria-live="polite" aria-atomic="true">
             <div class="flex items-center justify-between text-sm">
                 <span class="text-gray-300 flex items-center gap-2">
                     <div class="loader-small"></div>
