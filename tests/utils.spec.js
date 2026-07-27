@@ -86,6 +86,35 @@ test.describe('Utils Unit Tests', () => {
         expect(result.clone).toEqual([1, [99, 3], { a: 100 }]);
     });
 
+    test('escapeHtml correctly escapes special characters', async ({ page }) => {
+        const result = await page.evaluate(async () => {
+            const { escapeHtml } = await import('./js/utils.js');
+            return {
+                ampersand: escapeHtml('a & b'),
+                lessThan: escapeHtml('a < b'),
+                greaterThan: escapeHtml('a > b'),
+                doubleQuotes: escapeHtml('a "b" c'),
+                singleQuotes: escapeHtml("a 'b' c"),
+                allMixed: escapeHtml('<script>alert("xss & \'evil\'")</script>'),
+                nullValue: escapeHtml(null),
+                undefinedValue: escapeHtml(undefined),
+                numberValue: escapeHtml(123),
+                booleanValue: escapeHtml(true)
+            };
+        });
+
+        expect(result.ampersand).toBe('a &amp; b');
+        expect(result.lessThan).toBe('a &lt; b');
+        expect(result.greaterThan).toBe('a &gt; b');
+        expect(result.doubleQuotes).toBe('a &quot;b&quot; c');
+        expect(result.singleQuotes).toBe('a &#039;b&#039; c');
+        expect(result.allMixed).toBe('&lt;script&gt;alert(&quot;xss &amp; &#039;evil&#039;&quot;)&lt;/script&gt;');
+        expect(result.nullValue).toBe('');
+        expect(result.undefinedValue).toBe('');
+        expect(result.numberValue).toBe('123');
+        expect(result.booleanValue).toBe('true');
+    });
+
     test('sanitize function escapes HTML', async ({ page }) => {
         const result = await page.evaluate(async () => {
             // Import utils dynamically
