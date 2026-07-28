@@ -619,7 +619,8 @@ Return a JSON array with your classifications. Be concise.`;
             if (provider === 'gemini') {
                 const apiKey = getKey('gemini-api-key');
                 if (!apiKey) throw new Error("Gemini API key not provided.");
-                url = `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`;
+                url = `https://generativelanguage.googleapis.com/v1beta/models`;
+                requestOptions.headers['x-goog-api-key'] = apiKey;
             } else if (provider === 'openrouter') {
                 const apiKey = getKey('openrouter-api-key');
                 if (!apiKey) throw new Error("OpenRouter API key not provided.");
@@ -722,7 +723,8 @@ Return a JSON array with your classifications. Be concise.`;
             apiKey = getKey('gemini-api-key');
             const model = getVal('gemini-model-name') || 'gemini-1.5-flash';
             if (!apiKey) throw new Error("Gemini API key is not provided.");
-            url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+            url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+            headers['x-goog-api-key'] = apiKey;
 
             const geminiGenConfig = {
                 ...generationConfig // Allow overrides
@@ -968,8 +970,11 @@ Return a JSON array with your classifications. Be concise.`;
             const topK = Config.MODEL_TOP_K ?? 0;
 
             if (provider === 'gemini') {
-                url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
-                headers = { 'Content-Type': 'application/json' };
+                url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+                headers = {
+                    'Content-Type': 'application/json',
+                    'x-goog-api-key': apiKey
+                };
 
                 const geminiGenConfig = {
                     responseMimeType: 'application/json',
@@ -1546,8 +1551,11 @@ Return a JSON array with your classifications. Be concise.`;
         const topP = Config.MODEL_TOP_P;
 
         if (provider === 'gemini') {
-            url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
-            headers = { 'Content-Type': 'application/json' };
+            url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+            headers = {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': apiKey
+            };
 
             const geminiGenConfig = { ...generationConfig };
             if (temp !== undefined && temp !== 0.7) geminiGenConfig.temperature = temp;
