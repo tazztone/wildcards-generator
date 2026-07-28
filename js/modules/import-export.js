@@ -212,10 +212,24 @@ export const ImportExport = {
             // @ts-ignore
             const YAML = (await import('https://cdn.jsdelivr.net/npm/yaml@2.8.2/browser/index.js')).default;
 
+            // Batch file reading operations to avoid sequential I/O overhead, handling failures gracefully
+            const filePromises = [];
+            for (let i = 0; i < files.length; i++) {
+                filePromises.push(files[i].text().catch(e => {
+                    console.error(`Failed to read file ${files[i].name}:`, e);
+                    return null; // Return null on error to skip in the processing loop
+                }));
+            }
+            const fileTexts = await Promise.all(filePromises);
+
             for (let i = 0; i < files.length; i++) {
                 const file = files[i];
                 try {
-                    const text = await file.text();
+                    const text = fileTexts[i];
+
+                    if (text === null) {
+                        throw new Error('File reading failed');
+                    }
 
                     // Use parseDocument to preserve comments (for # instruction: format)
                     const doc = YAML.parseDocument(text);
