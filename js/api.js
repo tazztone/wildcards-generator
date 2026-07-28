@@ -13,6 +13,79 @@ export const Api = {
     activeController: null,
     // requestLogs: [], // Removed in favor of persistent Logger
 
+    _requestQueue: [],
+    _activeRequests: 0,
+    _requestCache: new Map(),
+
+    _enqueueRequest(taskFn, abortSignal) {
+        return new Promise((resolve, reject) => {
+            const task = {
+                taskFn,
+                abortSignal,
+                resolve,
+                reject
+            };
+            this._requestQueue.push(task);
+            this._processQueue();
+        });
+    },
+
+    _processQueue() {
+        const limit = Config.MAX_CONCURRENT_API_REQUESTS || 3;
+        while (this._activeRequests < limit && this._requestQueue.length > 0) {
+            const { taskFn, abortSignal, resolve, reject } = this._requestQueue.shift();
+
+            if (abortSignal && abortSignal.aborted) {
+                reject(new Error("Request timed out or was aborted."));
+                continue;
+            }
+
+            this._activeRequests++;
+            taskFn()
+                .then(resolve)
+                .catch(reject)
+                .finally(() => {
+                    this._activeRequests--;
+                    this._processQueue();
+                });
+        }
+    },
+
+    _generateCacheKey(globalPrompt, userPrompt, config) {
+        const provider = Config.API_ENDPOINT || 'openrouter';
+        let model = '';
+        if (provider === 'gemini') model = Config.MODEL_NAME_GEMINI;
+        else if (provider === 'openrouter') model = Config.MODEL_NAME_OPENROUTER;
+        else if (provider === 'groq') model = Config.MODEL_NAME_GROQ;
+        else if (provider === 'custom') model = Config.MODEL_NAME_CUSTOM;
+
+        const configParts = {
+            temperature: Config.MODEL_TEMPERATURE,
+            max_tokens: Config.MODEL_MAX_TOKENS,
+            top_p: Config.MODEL_TOP_P,
+            top_k: Config.MODEL_TOP_K,
+            seed: Config.MODEL_SEED,
+            responseMimeType: config?.responseMimeType || '',
+            responseSchema: config?.responseSchema ? JSON.stringify(config.responseSchema) : ''
+        };
+
+        return JSON.stringify({
+            provider,
+            model,
+            globalPrompt,
+            userPrompt,
+            configParts
+        });
+    },
+
+    _enforceCacheLimit() {
+        const maxSize = Config.API_CACHE_MAX_SIZE || 50;
+        if (this._requestCache.size > maxSize) {
+            const oldestKey = this._requestCache.keys().next().value;
+            this._requestCache.delete(oldestKey);
+        }
+    },
+
     logRequest(url, payload, headers) {
         const logEntry = {
             id: Date.now() + Math.random().toString(36).substr(2, 5),
@@ -129,55 +202,76 @@ export const Api = {
         const controller = new AbortController();
         if (abortPrevious) this.activeController = controller;
 
-        try {
-            const { url, payload, headers } = this._prepareRequest(globalPrompt, userPrompt, generationConfig);
-            const makeRequest = async (currentPayload) => {
-                const options = {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify(currentPayload),
-                    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])
+        const cacheKey = this._generateCacheKey(globalPrompt, userPrompt, generationConfig);
+        if (Config.ENABLE_PROMPT_CACHING && this._requestCache.has(cacheKey)) {
+            const cachedResult = this._requestCache.get(cacheKey);
+            const clonedResult = deepClone(cachedResult);
+            if (clonedResult.result && clonedResult.result.usage) {
+                clonedResult.result.usage.cached = true;
+                clonedResult.result.usage.cost = 0;
+            }
+            console.log("[Api] Cache hit for prompt:", userPrompt);
+            return clonedResult;
+        }
+
+        return this._enqueueRequest(async () => {
+            try {
+                const { url, payload, headers } = this._prepareRequest(globalPrompt, userPrompt, generationConfig);
+                const makeRequest = async (currentPayload) => {
+                    const options = {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify(currentPayload),
+                        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)])
+                    };
+
+                    const fetchResult = await this._fetchWithRetry(url, options, currentPayload, 3, 0, this);
+                    if (fetchResult.ok) {
+                        const json = await fetchResult.res.json();
+                        if (fetchResult.logId) this.logResponse(fetchResult.logId, json);
+                        return { ok: true, json };
+                    }
+                    return fetchResult; // has ok: false, status, text
                 };
 
-                const fetchResult = await this._fetchWithRetry(url, options, currentPayload, 3, 0, this);
-                if (fetchResult.ok) {
-                    const json = await fetchResult.res.json();
-                    if (fetchResult.logId) this.logResponse(fetchResult.logId, json);
-                    return { ok: true, json };
+                let reqResult = await makeRequest(payload);
+
+                // Retry for LMStudio/OpenAI strictness
+                if (!reqResult.ok && reqResult.status === 400 && payload.response_format) {
+                    const errText = reqResult.text;
+                    if (errText.includes("must be 'json_schema' or 'text'")) {
+                        console.warn("LMStudio strict JSON mode detected, retrying with json_schema...");
+                        const schema = this._constructJsonSchema(generationConfig);
+                        payload.response_format = { type: "json_schema", json_schema: schema };
+                        reqResult = await makeRequest(payload);
+                    } else if (errText.includes('JSON mode') || errText.includes('not supported') || errText.includes('INVALID_ARGUMENT')) {
+                        console.warn("JSON mode failed, retrying without response_format...");
+                        delete payload.response_format;
+                        reqResult = await makeRequest(payload);
+                    }
                 }
-                return fetchResult; // has ok: false, status, text
-            };
 
-            let reqResult = await makeRequest(payload);
-
-            // Retry for LMStudio/OpenAI strictness
-            if (!reqResult.ok && reqResult.status === 400 && payload.response_format) {
-                const errText = reqResult.text;
-                if (errText.includes("must be 'json_schema' or 'text'")) {
-                    console.warn("LMStudio strict JSON mode detected, retrying with json_schema...");
-                    const schema = this._constructJsonSchema(generationConfig);
-                    payload.response_format = { type: "json_schema", json_schema: schema };
-                    reqResult = await makeRequest(payload);
-                } else if (errText.includes('JSON mode') || errText.includes('not supported') || errText.includes('INVALID_ARGUMENT')) {
-                    console.warn("JSON mode failed, retrying without response_format...");
-                    delete payload.response_format;
-                    reqResult = await makeRequest(payload);
+                if (!reqResult.ok) {
+                    throw this._getClassifiedError(reqResult.status, reqResult.text);
                 }
-            }
 
-            if (!reqResult.ok) {
-                throw this._getClassifiedError(reqResult.status, reqResult.text);
-            }
+                const result = reqResult.json;
+                const finalResult = { result, request: { url, headers, payload } };
 
-            const result = reqResult.json;
-            return { result, request: { url, headers, payload } };
-        } catch (error) {
-            if (error.name === 'AbortError') throw new Error("Request timed out or was aborted.");
-            console.error("Error calling LLM API:", error);
-            throw error;
-        } finally {
-            if (abortPrevious && this.activeController === controller) this.activeController = null;
-        }
+                if (Config.ENABLE_PROMPT_CACHING) {
+                    this._requestCache.set(cacheKey, deepClone(finalResult));
+                    this._enforceCacheLimit();
+                }
+
+                return finalResult;
+            } catch (error) {
+                if (error.name === 'AbortError') throw new Error("Request timed out or was aborted.");
+                console.error("Error calling LLM API:", error);
+                throw error;
+            } finally {
+                if (abortPrevious && this.activeController === controller) this.activeController = null;
+            }
+        }, controller.signal);
     },
 
     /**
@@ -188,103 +282,140 @@ export const Api = {
         if (abortPrevious && this.activeController) this.activeController.abort();
         const controller = new AbortController();
         if (abortPrevious) this.activeController = controller;
-        const startTime = Date.now();
 
-        try {
-            const { url, payload, headers } = this._prepareRequest(globalPrompt, userPrompt, generationConfig);
-            payload.stream = true; // Enable streaming
+        const cacheKey = this._generateCacheKey(globalPrompt, userPrompt, generationConfig);
+        if (Config.ENABLE_PROMPT_CACHING && this._requestCache.has(cacheKey)) {
+            const cachedResult = this._requestCache.get(cacheKey);
+            const clonedResult = deepClone(cachedResult);
+            if (clonedResult.result && clonedResult.result.usage) {
+                clonedResult.result.usage.cached = true;
+                clonedResult.result.usage.cost = 0;
+            }
+            console.log("[Api] Cache hit (streaming) for prompt:", userPrompt);
 
-            const makeStreamingRequest = async (currentPayload) => {
-                const options = {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify(currentPayload),
-                    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
+            if (onProgress) {
+                onProgress({
+                    text: clonedResult.result.text,
+                    elapsed: 0,
+                    usage: clonedResult.result.usage
+                });
+            }
+
+            return clonedResult;
+        }
+
+        return this._enqueueRequest(async () => {
+            const startTime = Date.now();
+            try {
+                const { url, payload, headers } = this._prepareRequest(globalPrompt, userPrompt, generationConfig);
+                payload.stream = true; // Enable streaming
+
+                const makeStreamingRequest = async (currentPayload) => {
+                    const options = {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify(currentPayload),
+                        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)])
+                    };
+                    const fetchResult = await this._fetchWithRetry(url, options, currentPayload, 3, 0, this);
+                    if (fetchResult.ok) {
+                        return { ok: true, body: fetchResult.res.body, logId: fetchResult.logId };
+                    }
+                    return fetchResult;
                 };
-                const fetchResult = await this._fetchWithRetry(url, options, currentPayload, 3, 0, this);
-                if (fetchResult.ok) {
-                    return { ok: true, body: fetchResult.res.body, logId: fetchResult.logId };
+
+                let reqResult = await makeStreamingRequest(payload);
+
+                // Retry for LMStudio/OpenAI strictness (Streaming)
+                if (!reqResult.ok && reqResult.status === 400 && payload.response_format) {
+                    const errText = reqResult.text;
+                    if (errText.includes("must be 'json_schema' or 'text'")) {
+                        console.warn("LMStudio strict JSON mode detected (streaming), retrying with json_schema...");
+                        const schema = this._constructJsonSchema(generationConfig);
+                        payload.response_format = { type: "json_schema", json_schema: schema };
+                        reqResult = await makeStreamingRequest(payload);
+                    } else if (errText.includes('JSON mode') || errText.includes('not supported') || errText.includes('INVALID_ARGUMENT')) {
+                        console.warn("JSON mode failed, retrying without response_format...");
+                        delete payload.response_format;
+                        reqResult = await makeStreamingRequest(payload);
+                    }
                 }
-                return fetchResult;
-            };
 
-            let reqResult = await makeStreamingRequest(payload);
-
-            // Retry for LMStudio/OpenAI strictness (Streaming)
-            if (!reqResult.ok && reqResult.status === 400 && payload.response_format) {
-                const errText = reqResult.text;
-                if (errText.includes("must be 'json_schema' or 'text'")) {
-                    console.warn("LMStudio strict JSON mode detected (streaming), retrying with json_schema...");
-                    const schema = this._constructJsonSchema(generationConfig);
-                    payload.response_format = { type: "json_schema", json_schema: schema };
-                    reqResult = await makeStreamingRequest(payload);
-                } else if (errText.includes('JSON mode') || errText.includes('not supported') || errText.includes('INVALID_ARGUMENT')) {
-                    console.warn("JSON mode failed, retrying without response_format...");
-                    delete payload.response_format;
-                    reqResult = await makeStreamingRequest(payload);
+                if (!reqResult.ok) {
+                    throw this._getClassifiedError(reqResult.status, reqResult.text);
                 }
-            }
 
-            if (!reqResult.ok) {
-                throw this._getClassifiedError(reqResult.status, reqResult.text);
-            }
+                // Parse SSE stream
+                const reader = reqResult.body.getReader();
+                const decoder = new TextDecoder();
+                let accumulatedText = '';
+                let buffer = '';
+                let streamUsage = null;
 
-            // Parse SSE stream
-            const reader = reqResult.body.getReader();
-            const decoder = new TextDecoder();
-            let accumulatedText = '';
-            let buffer = '';
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
 
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n');
+                    buffer = lines.pop(); // Keep incomplete line in buffer
 
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n');
-                buffer = lines.pop(); // Keep incomplete line in buffer
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            const data = line.slice(6).trim();
+                            if (data === '[DONE]') continue;
 
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        const data = line.slice(6).trim();
-                        if (data === '[DONE]') continue;
-
-                        try {
-                            const parsed = JSON.parse(data);
-                            // Handle both OpenRouter/OpenAI and Gemini formats
-                            const content = parsed.choices?.[0]?.delta?.content ||
-                                parsed.candidates?.[0]?.content?.parts?.[0]?.text || '';
-                            if (content) {
-                                accumulatedText += content;
-                                if (onProgress) {
-                                    onProgress({
-                                        text: accumulatedText,
-                                        elapsed: Date.now() - startTime
-                                    });
+                            try {
+                                const parsed = JSON.parse(data);
+                                if (parsed.usage) {
+                                    streamUsage = parsed.usage;
                                 }
+                                // Handle both OpenRouter/OpenAI and Gemini formats
+                                const content = parsed.choices?.[0]?.delta?.content ||
+                                    parsed.candidates?.[0]?.content?.parts?.[0]?.text || '';
+                                if (content) {
+                                    accumulatedText += content;
+                                    if (onProgress) {
+                                        onProgress({
+                                            text: accumulatedText,
+                                            elapsed: Date.now() - startTime
+                                        });
+                                    }
+                                }
+                            } catch (e) {
+                                console.debug("Failed to parse SSE chunk:", data, e);
                             }
-                        } catch (e) {
-                            // Only log real parse errors, not just potentially incomplete chunks
-                            // though SSE should usually give us full JSON strings per 'data: ' line.
-                            console.debug("Failed to parse SSE chunk:", data, e);
                         }
                     }
                 }
+
+                const resultObj = { text: accumulatedText };
+                if (streamUsage) {
+                    resultObj.usage = streamUsage;
+                }
+
+                this.logResponse(reqResult.logId, resultObj);
+
+                const finalResult = {
+                    result: resultObj,
+                    elapsed: Date.now() - startTime,
+                    request: { url, headers, payload }
+                };
+
+                if (Config.ENABLE_PROMPT_CACHING) {
+                    this._requestCache.set(cacheKey, deepClone(finalResult));
+                    this._enforceCacheLimit();
+                }
+
+                return finalResult;
+            } catch (error) {
+                if (error.name === 'AbortError') throw new Error("Request timed out or was aborted.");
+                console.error("Error calling LLM API (streaming):", error);
+                throw error;
+            } finally {
+                if (abortPrevious && this.activeController === controller) this.activeController = null;
             }
-
-            this.logResponse(reqResult.logId, { text: accumulatedText });
-
-            return {
-                result: { text: accumulatedText },
-                elapsed: Date.now() - startTime,
-                request: { url, headers, payload }
-            };
-        } catch (error) {
-            if (error.name === 'AbortError') throw new Error("Request timed out or was aborted.");
-            console.error("Error calling LLM API (streaming):", error);
-            throw error;
-        } finally {
-            if (abortPrevious && this.activeController === controller) this.activeController = null;
-        }
+        }, controller.signal);
     },
 
     async generateWildcards(globalPrompt, categoryPath, existingWords, customInstructions, systemPrompt, guidance = '', count = 20) {

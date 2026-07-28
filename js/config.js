@@ -64,6 +64,8 @@ const configSchema = {
         CACHE_TTL: { type: 'STRING' },
         MINDMAP_CATEGORY_FONT_SIZE: { type: 'NUMBER' },
         MINDMAP_NODE_FONT_SIZE: { type: 'NUMBER' },
+        MAX_CONCURRENT_API_REQUESTS: { type: 'NUMBER' },
+        API_CACHE_MAX_SIZE: { type: 'NUMBER' },
         UNKNOWN_KEY: { type: 'STRING' }
     }
 };
@@ -114,7 +116,10 @@ const USER_DEFAULTS = {
     LOG_AUTO_DELETE_DAYS: 0, // 0 = disabled, delete logs older than X days
     // Prompt Caching
     ENABLE_PROMPT_CACHING: true,
-    CACHE_TTL: '1h'
+    CACHE_TTL: '1h',
+    // Concurrency & Caching limits
+    MAX_CONCURRENT_API_REQUESTS: 3,
+    API_CACHE_MAX_SIZE: 50
 };
 
 const ALL_DEFAULTS = { ...CONFIG_CONSTANTS, ...USER_DEFAULTS };
