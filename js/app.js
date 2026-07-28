@@ -12,7 +12,6 @@ import { TemplateEngine } from './template-engine.js';
 const INVALID_NAME_CHARS = /[:{}\[\]#,*!|>'\"%@\`\\?\/]/;
 
 // TODO: Add keyboard navigation focus management for accessibility (WCAG 2.1)
-// TODO: Implement offline detection and graceful degradation for API calls
 
 export const App = {
     draggedPath: null,
