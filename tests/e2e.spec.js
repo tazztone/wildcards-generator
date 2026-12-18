@@ -197,7 +197,7 @@ test.describe('Wildcard Generator E2E Tests', () => {
 
             const generateBtn = page.locator('.generate-btn').first();
             if (await generateBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-                await expect(generateBtn).toContainText('Generate More');
+                await expect(generateBtn).toHaveAttribute('title', /Generate More|Generate Templates/);
             }
         });
 

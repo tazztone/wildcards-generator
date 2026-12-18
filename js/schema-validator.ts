@@ -1,15 +1,25 @@
+export type SchemaType = 'OBJECT' | 'ARRAY' | 'STRING' | 'NUMBER' | 'BOOLEAN';
+
+export interface SchemaNode {
+    type?: SchemaType | string;
+    required?: string[];
+    properties?: Record<string, SchemaNode>;
+    items?: SchemaNode;
+    description?: string;
+}
+
+export type SchemaDefinition = SchemaNode;
+
+export interface ValidationResult {
+    isValid: boolean;
+    errors: string[];
+}
+
 /**
- * Validates data against a given schema.
- * This is a simplified validator for the app's specific schema format,
- * which is inspired by JSON Schema and Google's API discovery service format.
- *
- * @param {*} data The data to validate.
- * @param {object} schema The schema definition.
- * @param {string} [path='root'] The current path for error reporting.
- * @returns {{isValid: boolean, errors: string[]}} An object containing a boolean indicating validity and an array of error messages.
+ * Validates data against a simplified JSON/Discovery-style schema.
  */
-export function validate(data, schema, path = 'root') {
-    const errors = [];
+export function validate(data: unknown, schema: SchemaNode | null | undefined, path = 'root'): ValidationResult {
+    const errors: string[] = [];
 
     if (!schema || typeof schema !== 'object') {
         errors.push(`${path}: Invalid schema definition provided.`);
@@ -22,26 +32,25 @@ export function validate(data, schema, path = 'root') {
     }
 
     switch (schema.type) {
-        case 'OBJECT':
+        case 'OBJECT': {
             if (typeof data !== 'object' || data === null || Array.isArray(data)) {
                 errors.push(`${path}: Expected an object, but got ${data === null ? 'null' : typeof data}.`);
                 break;
             }
+            const record = data as Record<string, unknown>;
 
-            // Check for required properties
             if (schema.required) {
                 for (const key of schema.required) {
-                    if (!(key in data)) {
+                    if (!(key in record)) {
                         errors.push(`${path}: Missing required property "${key}".`);
                     }
                 }
             }
 
-            // Validate properties recursively
             if (schema.properties) {
-                for (const key in data) {
-                    if (schema.properties[key]) {
-                        const nestedValidation = validate(data[key], schema.properties[key], `${path}.${key}`);
+                for (const key in record) {
+                    if (Object.prototype.hasOwnProperty.call(schema.properties, key)) {
+                        const nestedValidation = validate(record[key], schema.properties[key], `${path}.${key}`);
                         if (!nestedValidation.isValid) {
                             errors.push(...nestedValidation.errors);
                         }
@@ -49,6 +58,7 @@ export function validate(data, schema, path = 'root') {
                 }
             }
             break;
+        }
 
         case 'ARRAY':
             if (!Array.isArray(data)) {
@@ -56,7 +66,6 @@ export function validate(data, schema, path = 'root') {
                 break;
             }
 
-            // Validate array items recursively
             if (schema.items) {
                 data.forEach((item, index) => {
                     const itemValidation = validate(item, schema.items, `${path}[${index}]`);
@@ -72,7 +81,6 @@ export function validate(data, schema, path = 'root') {
                 errors.push(`${path}: Expected a string, but got ${typeof data}.`);
             }
             break;
-
 
         case 'NUMBER':
             if (typeof data !== 'number') {
@@ -93,6 +101,6 @@ export function validate(data, schema, path = 'root') {
 
     return {
         isValid: errors.length === 0,
-        errors,
+        errors
     };
 }

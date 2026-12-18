@@ -5,91 +5,95 @@ This file contains context and rules for AI agents working on this repository.
 ## 📌 Project Overview
 **Wildcards Generator** is a client-side SPA for managing and generating dynamic prompt lists ("wildcards") for AI image generation. It features a hierarchical list view, a mindmap visualization, and LLM-powered generation.
 
-The application runs entirely in the browser, relying on standard ES Modules and modern browser APIs without any build tools (Webpack/Vite) or backend servers.
+The application is a client-side SPA bundled with **Vite** and written in vanilla **TypeScript + ES Modules** (zero UI framework). Production builds compile Tailwind CSS v4, bundle all runtime dependencies (`yaml`, `dompurify`, `jszip`), and enforce a strict `script-src 'self'` CSP.
 
 ## 🛠️ Technology Stack
-*   **Core**: Vanilla JavaScript (ES Modules), HTML5, CSS3.
-*   **No Build Step**: Works directly in the browser. No Webpack/Vite/Babel.
-*   **Styling**: 
-    *   Tailwind CSS (via CDN) for utility classes.
-    *   `wildcards.css` for custom component styles.
-    *   **Prompt Caching**: Enabled for OpenRouter (via `api.js` multipart messages).
-    *   Theming: Dark/Light mode supported via `dark` class on `html` element.
-*   **Libraries (Global Scope)**:
-    *   `mind-elixir` (Mindmap visualization)
-    *   `YAML` (Data parsing/stringifying)
-    *   `JSZip` (Exporting ZIP archives)
-*   **Testing**: Playwright (`tests/`)
+*   **Core**: Vanilla TypeScript (`strict: true`, `allowJs: true`) & ES Modules, HTML5, CSS3.
+*   **Build Tool**: Vite (`vite.config.mts`) — fast HMR-free dev server on port 3000 and static `dist/` production bundle.
+*   **Styling**:
+    *   Compiled Tailwind CSS v4 (`@tailwindcss/vite`, `@import "tailwindcss";` in `css/wildcards.css`).
+    *   `css/wildcards.css` for custom glassmorphism component styles and dark/light theme (`@custom-variant dark`).
+    *   **Prompt Caching**: Enabled for OpenRouter (via `js/api/providers.ts` multipart messages).
+*   **Bundled Libraries**:
+    *   `vendor/mind-elixir` (Mindmap visualization)
+    *   `yaml` (Data parsing/stringifying with comment preservation)
+    *   `jszip` (Exporting ZIP archives)
+    *   `dompurify` (HTML sanitization)
+*   **Quality & Testing**: TypeScript (`npm run typecheck`), ESLint (`npm run lint`), Vitest (`npm run test:unit`), Playwright (`npm test`).
 
 ## 📝 Development Standards
 
 ### Code Style
-- **JavaScript**: Modern ES6+. Keep logic modular (in `js/` folder).
-- **CSS**: Use Tailwind CSS utility classes where possible. Use `wildcards.css` for custom components.
-- **HTML**: Keep structure semantic.
+- **TypeScript**: Prefer strict `.ts` for new/refactored modules under `js/`. Keep concerns modular (`js/api/`, `js/ui/`, `js/modules/`).
+- **CSS**: Use compiled Tailwind CSS utility classes where possible. Use `css/wildcards.css` for custom components.
+- **HTML**: Keep structure semantic; never add runtime CDN `<script>` tags to `index.html`.
 
 ### Contribution Workflow
-1.  **Tests**: Ensure all Playwright tests pass (`npm test`) before confirming a task complete.
-2.  **Repo Structure**: Do not create new top-level folders unless explicitly instructed. Keep all logic in `js/`.
-
+1.  **Checks**: Ensure `npm run typecheck`, `npm run lint`, `npm run test:unit`, `npm run build`, and `npm test` pass before finishing.
+2.  **Repo Structure**: Keep all application source inside `js/` and CSS inside `css/`.
 
 ## ⚡ Core Directives
 
-1.  **No Build Tools**: **NEVER** introduce a build step or npm-only dependencies that require bundling. Use CDNs in `index.html` if a library is absolutely needed.
-2.  **Type Safety**: The project uses JSDoc for checks. See `jsconfig.json`. Fix type errors if you cause them.
-3.  **Event Delegation**: 
-    *   The application uses a **MVC-like** pattern.
+1.  **Bundled Dependencies Only**: Install runtime libraries via npm and import them as ES modules — no CDN `<script>` tags or external ESM URLs in app source.
+2.  **Type Safety**: Configured in `tsconfig.json` (`strict: true`, `allowJs: true`). Fix all `tsc --noEmit` errors.
+3.  **Event Delegation**:
     *   `app.js` is the controller handling event delegation on the main container.
     *   Avoid `event.stopPropagation()` unless absolutely necessary.
-4.  **Modular Logic**: Keep concerns separated in `js/`.
-5.  **Testing**: Run tests to verify changes:
-    *   `npm test` (Runs all Playwright tests)
-    *   `npm run dev` (Starts local server)
+4.  **Lazy Category Hydration**: Collapsed `<details>` categories are marked `data-lazy="true"` and hydrated on first expansion (`UI.hydrateCategory` / `UI.hydratePathAncestors`).
+5.  **Verification Commands**:
+    *   `npm run dev` (Starts Vite server on port 3000)
+    *   `npm run typecheck` / `npm run lint` / `npm run test:unit` / `npm run build`
+    *   `npm test` (Runs Playwright E2E suite)
 
 ## 📂 Project Structure
 
 ```text
-├── index.html           # Entry point (CDNs, Layout)
-├── wildcards.css        # Custom component styling
-├── js/                  # ES Modules
+├── index.html           # Entry point (loads /js/main.ts)
+├── vite.config.mts      # Vite + Tailwind v4 + static assets + CSP plugin
+├── css/wildcards.css    # Tailwind entry & custom component styling
+├── js/                  # TypeScript & ES Modules
+│   ├── main.ts          # Bootstrap & localhost test exports
 │   ├── app.js           # Main controller
-│   ├── state.js         # Reactive state (Proxy)
-│   ├── ui.js            # DOM manipulation
-│   ├── api.js           # API Logic
-│   ├── logger.js        # IndexedDB Logging Wrapper
-│   ├── config.js        # Default configuration
-│   ├── modules/         # Feature modules (mindmap, drag-drop)
+│   ├── state.ts         # Reactive deep-proxy state & debounced persistence
+│   ├── ui.js            # DOM rendering facade (lazy hydration)
+│   ├── ui/              # Decomposed UI modules (dialogs, logs, search)
+│   ├── api.ts           # API queue, cache & orchestration facade
+│   ├── api/             # Decomposed API modules (providers, response-parser, benchmarks)
+│   ├── logger.ts        # IndexedDB Logging Wrapper
+│   ├── config.ts        # Configuration & encrypted API keys
+│   ├── crypto.ts        # WebCrypto AES-GCM key management
+│   ├── schema-validator.ts # Runtime JSON schema validator
+│   ├── template-engine.ts  # Hybrid prompt template engine
+│   ├── utils.ts         # Sanitization, debounce, helpers
+│   └── modules/         # Feature modules (mindmap, drag-drop, import-export, pwa, settings)
 ├── data/                # Initial wildcard data (YAML)
-├── tests/               # Playwright spec files (.spec.js)
-├── verification/        # Manual/automated verification scripts & screenshots
-├── test-results/        # Test run outputs & reports
-└── docs/                # Architecture, guides, & agent rules
-    ├── AGENTS.md        # This file
-    ├── TESTING.md       # Testing guide (moved from tests/)
-    ├── LLM_API_docs.md  # API integration details
-    └── mind_elixir.md   # Mindmap library notes
+├── tests/
+│   ├── unit/            # Vitest unit tests (*.test.ts)
+│   └── *.spec.js        # Playwright E2E specs
+└── docs/                # Architecture, guides, & API docs
 ```
 
 ### Core Module Responsibilities
 
 | Module | File | Responsibilities |
 |--------|------|------------------|
-| **Entry** | `main.js` | Initializes the app, sets up service workers, and conditionally exposes modules for testing. |
-| **Logic** | `app.js` | The "controller" of the MVC pattern. Handles initialization, event delegation, and coordinates interactions between State, UI, and API. |
-| **State** | `state.js` | Manages the application data using a deep Proxy pattern. Automatically persists state to localStorage, tracks history, and triggers granular UI updates via `deepDiff`. |
-| **UI** | `ui.js` | Handles DOM manipulation and rendering. Receives data from State and renders the hierarchical category/wildcard structure. |
-| **API** | `api.js` | Manages communication with LLM providers (OpenRouter, Gemini, Custom). Handles streaming, error parsing, and prompts. |
-| **Config** | `config.js` | Manages configuration settings. Loads static defaults and handles user overrides (persisted to localStorage). |
-| **Utils** | `utils.js` | Helper functions for debouncing, sanitizing strings, etc. |
+| **Entry** | `js/main.ts` | Initializes the app, binds bundled fallbacks, and conditionally exposes modules on localhost for tests. |
+| **Logic** | `js/app.js` | Controller handling initialization, event delegation, and coordination between State, UI, and API. |
+| **State** | `js/state.ts` | Reactive Deep Proxy state with debounced `localStorage` persistence, history snapshots, and `deepDiff`. |
+| **UI** | `js/ui.js` + `js/ui/*.ts` | DOM rendering facade with lazy `<details>` hydration, plus typed submodules for dialogs, logs, and search/focus. |
+| **API** | `js/api.ts` + `js/api/*.ts` | Queue/cache orchestration plus typed submodules for provider requests, response parsing, and benchmarks. |
+| **Config** | `js/config.ts` | Manages configuration defaults, user overrides, and encrypted API key persistence. |
+| **Utils** | `js/utils.ts` | Sanitization (`dompurify`), debouncing with `.flush()`/`.cancel()`, cloning, escaping. |
 
 ### Feature Modules (`js/modules/`)
 
 | Module | File | Responsibilities |
 |--------|------|------------------|
-| **Drag & Drop** | `drag-drop.js` | Handles all drag-and-drop functionality for reordering categories and wildcards. |
-| **Import/Export** | `import-export.js` | Manages file I/O operations for YAML, ZIP, and Settings JSON files. |
-| **Mindmap** | `mindmap.js` | Interactive mindmap visualization. Manages Mind Elixir instance, bidirectional sync with State, smart context menus, and focus mode UI. |
-| **Settings** | `settings.js` | Handles API key verification and settings-related operations on startup. |
+| **Drag & Drop** | `drag-drop.js` | Handles drag-and-drop reordering of categories and wildcards. |
+| **Import/Export** | `import-export.ts` | Manages file I/O for YAML, ZIP, and Settings JSON files. |
+| **Mindmap** | `mindmap.js` | Interactive Mind Elixir visualization and reactive Dual-Pane view. |
+| **PWA** | `pwa.ts` | Service Worker registration, install prompt, and offline status banner. |
+| **Settings** | `settings.ts` | Startup API key verification. |
 
 ## 💾 Data & State Patterns
 
@@ -125,7 +129,7 @@ API logs are stored persistently in the browser's IndexedDB (`wildcards_db` > `a
 *   **DOM Replacement**: For complex changes or top-level category updates, `ui.js` may replace the corresponding DOM element. Full re-renders (`renderAll`) are reserved for structural changes like pinning.
 *   **Animations**: Uses a specific DOM structure (`.accordion-wrapper` > `.accordion-inner`) to enable smooth CSS Grid-based transitions (`grid-template-rows`) for category expansion and collapse.
 *   **State Preservation**: To prevent the UI from resetting, `ui.js` preserves the `open` state of `<details>` elements.
-*   **Lazy Loading**: Categories are rendered with their content initially hidden or empty until expanded, improving performance for large datasets.
+*   **Full Initial Render**: Categories are rendered into a `DocumentFragment` on load and patched incrementally on state mutations.
 *   **View Modes**: Supports **List**, **Mindmap**, and **Dual Pane** views.
 
 ## 🔑 Security & API

@@ -37,6 +37,7 @@ const Mindmap = {
     showWildcards: true, // Start expanded by default
     _currentDuplicates: null, // Store duplicates for reapplication on view change
     _isFilterMode: false, // Track if filter mode is active
+    _dualListenersBound: false,
 
     /**
      * Load Mind Elixir library dynamically
@@ -111,10 +112,12 @@ const Mindmap = {
                 id: generateId(path),
                 topic: displayName,
                 children: [],
-                // Store original path for sync back
+                // Store original path and metadata for lossless sync back
                 data: {
                     path: path.split('/'),
                     originalName: name,
+                    displayName: displayName,
+                    nodeId: data._id || null,
                     wildcardCount: wildcardCount,
                     isWildcardList: isWildcardList
                 },
@@ -149,7 +152,7 @@ const Mindmap = {
 
             // Recursively process subcategories
             Object.entries(data).forEach(([key, value]) => {
-                if (key !== 'instruction' && key !== 'wildcards' && typeof value === 'object' && value !== null) {
+                if (key !== 'instruction' && key !== 'wildcards' && key !== '_id' && typeof value === 'object' && value !== null) {
                     node.children.push(buildNode(key, value, path));
                 }
             });
@@ -173,47 +176,70 @@ const Mindmap = {
     /**
      * Transform Mind Elixir data back to State.wildcards format
      * @param {Object} mindData - Mind Elixir export data
+     * @param {Object|null} existingWildcards - Current State wildcards used to preserve hidden wildcards and _id metadata
      * @returns {Object} State.wildcards compatible structure
      */
-    transformFromMindElixir(mindData) {
+    transformFromMindElixir(mindData, existingWildcards = null) {
+        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
+
+        const getExistingAtPath = (pathArr) => {
+            if (!existingWildcards || !Array.isArray(pathArr) || pathArr.length === 0) return null;
+            let cur = existingWildcards;
+            for (const key of pathArr) {
+                if (!cur || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, key)) return null;
+                cur = cur[key];
+            }
+            return cur && typeof cur === 'object' ? cur : null;
+        };
+
+        const resolveNodeName = (node) => {
+            const topic = String(node.topic ?? '');
+            const meta = node.data;
+            if (!this.showWildcards && meta?.originalName) {
+                if (topic === meta.displayName) return meta.originalName;
+                const suffix = ` (${meta.wildcardCount})`;
+                if (meta.wildcardCount > 0 && topic.endsWith(suffix)) {
+                    return topic.slice(0, -suffix.length);
+                }
+            }
+            return topic;
+        };
+
         const buildWildcards = (node) => {
             const result = {};
-
-            if (!node.children || node.children.length === 0) {
-                return result;
+            const existing = getExistingAtPath(node.data?.path);
+            const preservedId = node.data?.nodeId || existing?._id;
+            if (preservedId) {
+                result._id = preservedId;
             }
 
-            // Separate wildcard items from subcategories
             const wildcardItems = [];
             const subcategories = {};
 
-            node.children.forEach(child => {
-                if (child.data?.isWildcard) {
-                    wildcardItems.push(child.topic);
-                } else {
-                    // It's a subcategory
-                    const childResult = buildWildcards(child);
-                    if (Object.keys(childResult).length > 0 || child.children?.length > 0) {
-                        subcategories[child.topic] = childResult;
+            if (Array.isArray(node.children)) {
+                node.children.forEach(child => {
+                    if (child.data?.isWildcard) {
+                        wildcardItems.push(child.topic);
                     } else {
-                        // Empty category
-                        subcategories[child.topic] = {};
+                        const childName = resolveNodeName(child);
+                        if (!childName || forbiddenKeys.has(childName)) return;
+                        const childResult = buildWildcards(child);
+                        subcategories[childName] = childResult;
+                        if (child.note) {
+                            subcategories[childName].instruction = child.note;
+                        }
                     }
-                    // Check for instruction in note (tooltip)
-                    if (child.note) {
-                        subcategories[child.topic].instruction = child.note;
-                    }
-                }
-            });
-
-            // Add wildcards if any
-            if (wildcardItems.length > 0) {
-                result.wildcards = wildcardItems;
+                });
             }
 
-            // Merge subcategories
-            Object.assign(result, subcategories);
+            if (wildcardItems.length > 0) {
+                result.wildcards = wildcardItems;
+            } else if (!this.showWildcards && existing && Array.isArray(existing.wildcards) && existing.wildcards.length > 0) {
+                // Preserve wildcards hidden while showWildcards === false
+                result.wildcards = [...existing.wildcards];
+            }
 
+            Object.assign(result, subcategories);
             return result;
         };
 
@@ -221,10 +247,11 @@ const Mindmap = {
         const wildcards = {};
         if (mindData.nodeData && mindData.nodeData.children) {
             mindData.nodeData.children.forEach(categoryNode => {
-                wildcards[categoryNode.topic] = buildWildcards(categoryNode);
-                // Add instruction if present (stored in note)
+                const catName = resolveNodeName(categoryNode);
+                if (!catName || forbiddenKeys.has(catName)) return;
+                wildcards[catName] = buildWildcards(categoryNode);
                 if (categoryNode.note) {
-                    wildcards[categoryNode.topic].instruction = categoryNode.note;
+                    wildcards[catName].instruction = categoryNode.note;
                 }
             });
         }
@@ -306,7 +333,11 @@ const Mindmap = {
                 removeNode: async (el, obj) => {
                     // Confirm deletion for categories (not wildcards)
                     if (!obj.data?.isWildcard) {
-                        return confirm(`Delete "${obj.topic}" and all its contents?`);
+                        return UI.showConfirmDialog(
+                            'Delete Category',
+                            `Delete "${obj.topic}" and all its contents?`,
+                            { confirmText: 'Delete', danger: true }
+                        );
                     }
                     return true;
                 }
@@ -339,7 +370,11 @@ const Mindmap = {
             instance.scale(0.2); // Start at minimum zoom for maximum overview
         }, 300);
 
-        // Smart Context Menu Observer
+        // Smart Context Menu Observer (disconnect any previous observer to prevent leaks)
+        if (this.observer) {
+            this.observer.disconnect();
+            this.observer = null;
+        }
         const menuRegex = /(?:mind-elixir-menu|menu-list)/;
         this.observer = new MutationObserver((mutations) => {
             mutations.forEach((mutation) => {
@@ -362,7 +397,7 @@ const Mindmap = {
                 }
             });
         });
-        this.observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+        this.observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
 
         this.isInitialized = true;
 
@@ -462,7 +497,7 @@ const Mindmap = {
             // For now, just do a full sync after any operation
             // More granular syncing can be implemented later for better performance
             const data = instance.getData();
-            const newWildcards = this.transformFromMindElixir(data);
+            const newWildcards = this.transformFromMindElixir(data, State._rawData.wildcards);
 
             // Update State with new wildcards structure
             Object.keys(State._rawData.wildcards).forEach(key => {
@@ -475,7 +510,8 @@ const Mindmap = {
 
             // Refresh UI if in dual mode
             if (this.currentView === VIEW_MODES.DUAL) {
-                UI.renderCategories(State._rawData.wildcards);
+                UI.renderAll();
+                this.syncDualList();
             }
         } catch (error) {
             console.error('Error syncing mindmap to state:', error);
@@ -602,16 +638,64 @@ const Mindmap = {
     },
 
     /**
+     * Sync #dual-list DOM mirror from #wildcard-container while stripping duplicate element IDs.
+     */
+    syncDualList() {
+        const dualList = document.getElementById('dual-list');
+        const listContainer = document.getElementById('wildcard-container');
+        if (!dualList || !listContainer) return;
+
+        const openPaths = new Set(
+            Array.from(dualList.querySelectorAll('details[open][data-path]'))
+                .map(el => /** @type {HTMLElement} */ (el).dataset.path)
+                .filter(Boolean)
+        );
+
+        dualList.innerHTML = listContainer.innerHTML;
+        dualList.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+
+        openPaths.forEach(path => {
+            UI.hydratePathAncestors(path, dualList);
+            const details = dualList.querySelector(`details[data-path="${CSS.escape(path)}"]`);
+            if (details && details.tagName === 'DETAILS') {
+                /** @type {HTMLDetailsElement} */ (details).open = true;
+            }
+        });
+    },
+
+    /**
      * Initialize dual pane mode
      */
     async initDualPane() {
         const dualList = document.getElementById('dual-list');
-        const listContainer = document.getElementById('wildcard-container');
 
-        if (dualList && listContainer) {
-            // Clone the list content
-            dualList.innerHTML = listContainer.innerHTML;
+        if (dualList && !this._dualListenersBound) {
+            this._dualListenersBound = true;
+            // Hydrate lazy categories opened directly inside Dual-Pane list
+            dualList.addEventListener('toggle', (e) => {
+                const target = /** @type {HTMLElement} */ (e.target);
+                if (target && target.tagName === 'DETAILS' && /** @type {HTMLDetailsElement} */ (target).open) {
+                    UI.hydrateCategory(/** @type {HTMLDetailsElement} */ (target));
+                }
+            }, true);
+
+            // Keep Dual-Pane list reactive whenever state changes while Dual mode is active
+            let dualSyncTimer = null;
+            const scheduleDualSync = () => {
+                if (this.currentView !== VIEW_MODES.DUAL || this._syncLock) return;
+                clearTimeout(dualSyncTimer);
+                dualSyncTimer = setTimeout(() => {
+                    if (this.currentView === VIEW_MODES.DUAL && !this._syncLock) {
+                        this.syncDualList();
+                    }
+                }, 50);
+            };
+            State.events.addEventListener('state-updated', scheduleDualSync);
+            State.events.addEventListener('state-reset', scheduleDualSync);
+            State.events.addEventListener('state-patch', scheduleDualSync);
         }
+
+        this.syncDualList();
 
         // Initialize mindmap in dual container
         if (!this.dualInstance) {
@@ -661,12 +745,9 @@ const Mindmap = {
 
         let target = null;
         if (targetPath) {
-            // Find by data-path attribute (100% reliable)
-            target = dualList.querySelector(`[data-path="${targetPath}"]`);
-
-            // If we found a details element (category), the highlight target should be its summary?
-            // Or we highlight the summary inside it.
-            // If we found a div (card), highlight the div.
+            // Hydrate lazy ancestors inside dualList before querying target
+            UI.hydratePathAncestors(targetPath, dualList);
+            target = dualList.querySelector(`[data-path="${CSS.escape(targetPath)}"]`);
         } else {
             // Fallback to name matching (legacy)
             const topic = node.topic || node.text || node.nodeObj?.topic;
@@ -766,7 +847,6 @@ const Mindmap = {
 
         // Reconstruct path if array
         let path = data.path;
-        if (Array.isArray(path)) path = path;
         if (!path) path = [topic];
 
         // Dispatch event for App to handle

@@ -4,39 +4,61 @@ const DB_NAME = 'wildcards_db';
 const STORE_NAME = 'api_logs';
 const DB_VERSION = 2;
 
+export interface LogEntry {
+    id: string;
+    createdAt?: number;
+    timestamp: string;
+    url: string;
+    payload?: unknown;
+    headers?: Record<string, string>;
+    status: string;
+    response?: unknown;
+    error?: string | null;
+    duration?: number;
+    startTime: number;
+}
+
+export type RequestLogEntry = LogEntry;
+
+export interface LogQueryOptions {
+    start?: number;
+    end?: number;
+    limit?: number;
+}
+
 /**
  * IndexedDB Wrapper for API Logging
  */
 export const Logger = {
-    db: null,
+    db: null as IDBDatabase | null,
 
-    async init() {
+    async init(): Promise<void> {
         return new Promise((resolve, reject) => {
             const request = indexedDB.open(DB_NAME, DB_VERSION);
 
             request.onerror = (event) => {
-                const target = /** @type {IDBOpenDBRequest} */ (event.target);
-                console.error("Logger: Database error", target.error);
+                const target = event.target as IDBOpenDBRequest;
+                console.error('Logger: Database error', target.error);
                 reject(target.error);
             };
 
             request.onsuccess = (event) => {
-                this.db = /** @type {IDBOpenDBRequest} */ (event.target).result;
+                this.db = (event.target as IDBOpenDBRequest).result;
                 resolve();
-                this._pruneLogs(); // Run pruning on startup
+                void this._pruneLogs();
             };
 
             request.onupgradeneeded = (event) => {
-                const db = /** @type {IDBOpenDBRequest} */ (event.target).result;
+                const req = event.target as IDBOpenDBRequest;
+                const db = req.result;
                 if (!db.objectStoreNames.contains(STORE_NAME)) {
                     const objectStore = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
                     objectStore.createIndex('timestamp', 'timestamp', { unique: false });
                     objectStore.createIndex('startTime', 'startTime', { unique: false });
                     objectStore.createIndex('created_at', 'createdAt', { unique: false });
                 } else {
-                    // Version 2 upgrade: Add created_at index if missing
-                    const store = /** @type {IDBOpenDBRequest} */ (event.target).transaction.objectStore(STORE_NAME);
-                    if (!store.indexNames.contains('created_at')) {
+                    const store = req.transaction?.objectStore(STORE_NAME);
+                    if (store && !store.indexNames.contains('created_at')) {
                         store.createIndex('created_at', 'createdAt', { unique: false });
                     }
                 }
@@ -44,47 +66,35 @@ export const Logger = {
         });
     },
 
-    /**
-     * Add a new request log entry
-     * @param {Object} entry 
-     */
-    async logRequest(entry) {
+    async logRequest(entry: LogEntry): Promise<void> {
         if (!this.db) await this.init();
+        const db = this.db!;
 
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([STORE_NAME], 'readwrite');
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
             const request = store.add(entry);
 
             request.onsuccess = () => {
-                // Fire and forget pruning occasionally (e.g. 10% chance) to avoid blocking every write
-                if (Math.random() < 0.1) this._pruneLogs();
+                if (Math.random() < 0.1) void this._pruneLogs();
                 resolve();
             };
-            request.onerror = (e) => reject(e.target.error);
+            request.onerror = (e) => reject((e.target as IDBRequest).error);
         });
     },
 
-    /**
-     * Update an existing log entry with response data
-     * @param {string} id 
-     * @param {Object|string} response 
-     * @param {string|null} error 
-     */
-    async logResponse(id, response, error = null) {
+    async logResponse(id: string, response: unknown, error: string | null = null): Promise<LogEntry | null> {
         if (!this.db) await this.init();
+        const db = this.db!;
 
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([STORE_NAME], 'readwrite');
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
-
-            // First get the existing entry
             const getReq = store.get(id);
 
             getReq.onsuccess = () => {
-                const entry = getReq.result;
+                const entry = getReq.result as LogEntry | undefined;
                 if (entry) {
-                    // Update fields
                     entry.duration = Math.round(performance.now() - entry.startTime);
                     entry.status = error ? 'error' : 'success';
                     entry.response = response;
@@ -92,138 +102,115 @@ export const Logger = {
 
                     const putReq = store.put(entry);
                     putReq.onsuccess = () => resolve(entry);
-                    putReq.onerror = (e) => reject(e.target.error);
+                    putReq.onerror = (e) => reject((e.target as IDBRequest).error);
                 } else {
-                    resolve(null); // Entry not found (maybe cleared?)
+                    resolve(null);
                 }
             };
 
-            getReq.onerror = (e) => reject(e.target.error);
+            getReq.onerror = (e) => reject((e.target as IDBRequest).error);
         });
     },
 
-    /**
-     * Get recent logs for UI display
-     * @param {number} limit 
-     * @returns {Promise<Array>}
-     */
-    async getRecent(limit = 100) {
+    async getRecent(limit = 100): Promise<LogEntry[]> {
         if (!this.db) await this.init();
+        const db = this.db!;
 
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([STORE_NAME], 'readonly');
+            const transaction = db.transaction([STORE_NAME], 'readonly');
             const store = transaction.objectStore(STORE_NAME);
-            // Open cursor in reverse order (newest first)
-            // Use 'created_at' index if available (v2), fallback to 'startTime' for old logs (or during migration)
-            let indexName = 'startTime';
-            if (store.indexNames.contains('created_at')) {
-                indexName = 'created_at';
-            }
+            const indexName = store.indexNames.contains('created_at') ? 'created_at' : 'startTime';
             const index = store.index(indexName);
 
             const request = index.openCursor(null, 'prev');
-            const results = [];
+            const results: LogEntry[] = [];
 
             request.onsuccess = (event) => {
-                const cursor = event.target.result;
+                const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
                 if (cursor && results.length < limit) {
-                    results.push(cursor.value);
+                    results.push(cursor.value as LogEntry);
                     cursor.continue();
                 } else {
                     resolve(results);
                 }
             };
 
-            request.onerror = (e) => reject(e.target.error);
+            request.onerror = (e) => reject((e.target as IDBRequest).error);
         });
     },
 
-    /**
-     * Get logs matching criteria (date range)
-     * @param {Object} opts { start, end, limit }
-     */
-    async query({ start, end, limit = 1000 } = {}) {
+    async query({ start, end, limit = 1000 }: LogQueryOptions = {}): Promise<LogEntry[]> {
         if (!this.db) await this.init();
+        const db = this.db!;
 
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([STORE_NAME], 'readonly');
+            const transaction = db.transaction([STORE_NAME], 'readonly');
             const store = transaction.objectStore(STORE_NAME);
             const index = store.indexNames.contains('created_at') ? store.index('created_at') : store.index('startTime');
 
-            let range = null;
+            let range: IDBKeyRange | null = null;
             if (start || end) {
                 range = IDBKeyRange.bound(start || 0, end || Date.now() + 86400000);
             }
 
-            // Open cursor in correct direction? 'prev' for newest first
-            // Note: IndexedDB range filtering with 'prev' gives newest in range.
             const request = index.openCursor(range, 'prev');
-            const results = [];
+            const results: LogEntry[] = [];
 
             request.onsuccess = (event) => {
-                const cursor = event.target.result;
+                const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
                 if (cursor && results.length < limit) {
-                    results.push(cursor.value);
+                    results.push(cursor.value as LogEntry);
                     cursor.continue();
                 } else {
                     resolve(results);
                 }
             };
-            request.onerror = (e) => reject(e.target.error);
+            request.onerror = (e) => reject((e.target as IDBRequest).error);
         });
     },
 
-    /**
-     * Get ALL logs for export (batched)
-     * @returns {Promise<Array>}
-     */
-    async getAll() {
+    async getAll(): Promise<LogEntry[]> {
         if (!this.db) await this.init();
+        const db = this.db!;
 
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([STORE_NAME], 'readonly');
+            const transaction = db.transaction([STORE_NAME], 'readonly');
             const store = transaction.objectStore(STORE_NAME);
             const request = store.getAll();
 
-            request.onsuccess = () => resolve(request.result);
-            request.onerror = (e) => reject(e.target.error);
+            request.onsuccess = () => resolve(request.result as LogEntry[]);
+            request.onerror = (e) => reject((e.target as IDBRequest).error);
         });
     },
 
-    /**
-     * Clear all logs
-     */
-    async clear() {
+    async clear(): Promise<void> {
         if (!this.db) await this.init();
+        const db = this.db!;
 
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([STORE_NAME], 'readwrite');
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
             const request = store.clear();
 
             request.onsuccess = () => resolve();
-            request.onerror = (e) => reject(e.target.error);
+            request.onerror = (e) => reject((e.target as IDBRequest).error);
         });
     },
 
-    /**
-     * Import logs from external source
-     * @param {Array} entries 
-     */
-    async import(entries) {
-        if (!entries || !Array.isArray(entries)) throw new Error("Invalid log data");
+    async import(entries: LogEntry[]): Promise<number> {
+        if (!entries || !Array.isArray(entries)) throw new Error('Invalid log data');
         if (!this.db) await this.init();
+        const db = this.db!;
 
         return new Promise((resolve, reject) => {
-            const transaction = this.db.transaction([STORE_NAME], 'readwrite');
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
             let processed = 0;
 
             transaction.oncomplete = () => resolve(processed);
-            transaction.onerror = (e) => reject(e.target.error);
+            transaction.onerror = (e) => reject((e.target as IDBTransaction).error);
 
             entries.forEach(entry => {
-                // Basic validation
                 if (entry.id && entry.url && entry.timestamp) {
                     store.put(entry);
                     processed++;
@@ -232,21 +219,16 @@ export const Logger = {
         });
     },
 
-    /**
-     * Delete logs older than X days
-     * @param {number} days 
-     */
-    async deleteOlderThan(days) {
+    async deleteOlderThan(days: number): Promise<number> {
         if (!days || days <= 0) return 0;
         if (!this.db) await this.init();
+        const db = this.db!;
 
         return new Promise((resolve, reject) => {
             const cutoffTime = Date.now() - (days * 24 * 60 * 60 * 1000);
-
-            const transaction = this.db.transaction([STORE_NAME], 'readwrite');
+            const transaction = db.transaction([STORE_NAME], 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
 
-            // Prefer created_at index
             if (store.indexNames.contains('created_at')) {
                 const index = store.index('created_at');
                 const range = IDBKeyRange.upperBound(cutoffTime);
@@ -254,44 +236,38 @@ export const Logger = {
                 let deleted = 0;
 
                 request.onsuccess = (event) => {
-                    const cursor = event.target.result;
+                    const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
                     if (cursor) {
                         cursor.delete();
                         deleted++;
                         cursor.continue();
-                    } else {
-                        // console.debug(`Pruned ${deleted} old logs.`);
                     }
                 };
 
                 transaction.oncomplete = () => resolve(deleted);
-                transaction.onerror = (e) => reject(e.target.error);
+                transaction.onerror = (e) => reject((e.target as IDBTransaction).error);
             } else {
-                // Fallback for v1 schema: iterate all and check logic? 
-                // Or just resolve 0 since migration creates index.
-                // We should be safe assuming index exists after init.
                 resolve(0);
             }
         });
     },
 
-    async _pruneLogs() {
+    async _pruneLogs(): Promise<void> {
+        if (!this.db) return;
         const maxEntries = Config.LOG_MAX_ENTRIES || 5000;
-
         const count = await this._count();
         if (count <= maxEntries) return;
 
         const toDelete = count - maxEntries;
-
         const transaction = this.db.transaction([STORE_NAME], 'readwrite');
         const store = transaction.objectStore(STORE_NAME);
-        const index = store.indexNames.contains('created_at') ? store.index('created_at') : store.index('startTime'); // Use createdAt for sort stability
+        const index = store.indexNames.contains('created_at') ? store.index('created_at') : store.index('startTime');
 
-        const request = index.openCursor(); // standard order = oldest first
+        const request = index.openCursor();
         let deleted = 0;
 
         request.onsuccess = (event) => {
-            const cursor = event.target.result;
+            const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
             if (cursor && deleted < toDelete) {
                 cursor.delete();
                 deleted++;
@@ -300,9 +276,11 @@ export const Logger = {
         };
     },
 
-    async _count() {
+    async _count(): Promise<number> {
+        if (!this.db) return 0;
+        const db = this.db;
         return new Promise((resolve) => {
-            const transaction = this.db.transaction([STORE_NAME], 'readonly');
+            const transaction = db.transaction([STORE_NAME], 'readonly');
             const store = transaction.objectStore(STORE_NAME);
             const req = store.count();
             req.onsuccess = () => resolve(req.result);

@@ -21,11 +21,16 @@ module.exports = defineConfig({
     projects: [
         {
             name: 'chromium',
-            use: { ...devices['Desktop Chrome'], channel: 'chrome' },
+            use: {
+                ...devices['Desktop Chrome'],
+                ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+                    ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } }
+                    : {}),
+            },
         },
     ],
     webServer: {
-        command: 'npx serve -l 3000',
+        command: 'npm run dev',
         url: 'http://localhost:3000',
         reuseExistingServer: !process.env.CI,
     },

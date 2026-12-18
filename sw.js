@@ -1,35 +1,32 @@
-// Service Worker for AI-Powered Wildcard Generator
+// Service Worker for AI-Powered Wildcard Generator (Vite Bundled Build)
 
-const CACHE_VERSION = 'v1';
+const CACHE_VERSION = 'v3';
 const CACHE_NAME = `wildcards-static-${CACHE_VERSION}`;
 const DYNAMIC_CACHE_NAME = `wildcards-dynamic-${CACHE_VERSION}`;
-const MAX_DYNAMIC_ITEMS = 50;
+const MAX_DYNAMIC_ITEMS = 80;
 
-const STATIC_ASSETS = [
+const LOCAL_ASSETS = [
     './',
     './index.html',
-    './css/wildcards.css',
+    './assets/manifest.json',
+    './assets/pwa-192x192.png',
+    './assets/pwa-512x512.png',
     './data/initial-data.yaml',
     './vendor/mind-elixir/MindElixir.js',
-    './vendor/mind-elixir/style.css',
-    'https://cdn.tailwindcss.com',
-    'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap',
-    'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
-    'https://cdn.jsdelivr.net/npm/yaml@2.8.2/browser/index.js'
+    './vendor/mind-elixir/style.css'
 ];
 
-/**
- * Enforces a maximum number of items in a cache by removing the oldest entries.
- * @param {string} cacheName - The name of the cache to monitor.
- * @param {number} maxItems - The maximum number of allowed items.
- */
+const OPTIONAL_FONT_ASSETS = [
+    'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap'
+];
+
 async function enforceCacheSizeLimit(cacheName, maxItems) {
     try {
         const cache = await caches.open(cacheName);
         const keys = await cache.keys();
-        if (keys.length > maxItems) {
-            await cache.delete(keys[0]);
-            await enforceCacheSizeLimit(cacheName, maxItems);
+        const excess = keys.length - maxItems;
+        for (let i = 0; i < excess; i++) {
+            await cache.delete(keys[i]);
         }
     } catch (error) {
         console.error(`[SW] Failed to enforce cache size limit for ${cacheName}:`, error);
@@ -40,9 +37,8 @@ const manageStorage = async () => {
     if (navigator.storage && navigator.storage.estimate) {
         try {
             const estimate = await navigator.storage.estimate();
+            if (!estimate.quota) return;
             const usagePercent = (estimate.usage / estimate.quota) * 100;
-
-            // If we're using more than 80% of our quota, aggressively clear dynamic cache
             if (usagePercent > 80) {
                 console.warn(`Storage usage at ${usagePercent.toFixed(2)}%. Clearing dynamic cache.`);
                 await caches.delete(DYNAMIC_CACHE_NAME);
@@ -53,16 +49,17 @@ const manageStorage = async () => {
     }
 };
 
-// Install: cache static assets
 self.addEventListener('install', event => {
     event.waitUntil(
         caches.open(CACHE_NAME)
-            .then(cache => cache.addAll(STATIC_ASSETS))
+            .then(async cache => {
+                await cache.addAll(LOCAL_ASSETS);
+                await Promise.allSettled(OPTIONAL_FONT_ASSETS.map(url => cache.add(url)));
+            })
             .then(() => self.skipWaiting())
     );
 });
 
-// Activate: clean old caches
 self.addEventListener('activate', event => {
     event.waitUntil(
         caches.keys().then(keys =>
@@ -71,44 +68,64 @@ self.addEventListener('activate', event => {
     );
 });
 
-// Fetch: cache-first for static, network-first for API
 self.addEventListener('fetch', event => {
     const url = new URL(event.request.url);
 
-    // Network-first for API calls
-    if (url.hostname.includes('googleapis.com') ||
+    // Network-first for LLM API endpoints (never intercept Google Fonts as API)
+    if (url.hostname === 'generativelanguage.googleapis.com' ||
         url.hostname.includes('openrouter.ai') ||
+        url.hostname.includes('api.groq.com') ||
         url.pathname.includes('/api/')) {
         event.respondWith(
             fetch(event.request)
                 .catch(() => new Response(JSON.stringify({ error: 'Offline - API unavailable' }), {
+                    status: 503,
                     headers: { 'Content-Type': 'application/json' }
                 }))
         );
         return;
     }
 
-    // Cache-first for static assets, then dynamic cache
+    if (event.request.method !== 'GET' || !url.protocol.startsWith('http')) {
+        return;
+    }
+
+    // Network-first for HTML navigation so rebuilt Vite asset hashes load immediately when online
+    if (event.request.mode === 'navigate') {
+        event.respondWith(
+            fetch(event.request)
+                .then(response => {
+                    if (response.ok) {
+                        const clone = response.clone();
+                        caches.open(CACHE_NAME).then(cache => cache.put('./index.html', clone));
+                    }
+                    return response;
+                })
+                .catch(async () => (await caches.match('./index.html')) || new Response('Offline', { status: 503 }))
+        );
+        return;
+    }
+
+    // Cache-first for hashed bundles and static assets
     event.respondWith(
         caches.match(event.request)
             .then(cached => cached || fetch(event.request)
                 .then(response => {
-                    // Cache successful responses in dynamic cache
                     if (response.ok) {
                         const clone = response.clone();
-                        caches.open(DYNAMIC_CACHE_NAME).then(cache => {
-                            cache.put(event.request, clone);
-                            enforceCacheSizeLimit(DYNAMIC_CACHE_NAME, MAX_DYNAMIC_ITEMS);
-                            manageStorage();
+                        caches.open(DYNAMIC_CACHE_NAME).then(async cache => {
+                            await cache.put(event.request, clone);
+                            await enforceCacheSizeLimit(DYNAMIC_CACHE_NAME, MAX_DYNAMIC_ITEMS);
+                            await manageStorage();
                         });
                     }
                     return response;
                 })
+                .catch(() => new Response('Offline', { status: 503, statusText: 'Service Unavailable' }))
             )
     );
 });
 
-// Listen for messages from clients to monitor and manage storage
 self.addEventListener('message', async (event) => {
     if (!event.data) return;
 

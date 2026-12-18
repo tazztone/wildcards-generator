@@ -800,7 +800,7 @@ export const App = {
                 case 's': e.preventDefault(); UI.showToast('All changes are saved automatically.', 'info'); break;
                 case 'z': e.preventDefault(); State.undo(); break;
                 case 'y': e.preventDefault(); State.redo(); break;
-                case 'f':
+                case 'f': {
                     e.preventDefault();
                     const searchInput = document.getElementById('search-wildcards');
                     if (searchInput) {
@@ -808,6 +808,7 @@ export const App = {
                         /** @type {HTMLInputElement} */ (searchInput).select();
                     }
                     break;
+                }
                 case 'n':
                     e.preventDefault();
                     this.addNewCategory();
@@ -1535,7 +1536,7 @@ export const App = {
         UI.toggleLoader(path, true);
 
         // Enhancement #3: Update button text during loading
-        const pathElement = document.querySelector(`[data-path="${path}"]`);
+        const pathElement = document.querySelector(`[data-path="${CSS.escape(path)}"]`);
         const generateBtn = pathElement?.querySelector('.generate-btn .btn-text');
         const originalText = generateBtn?.textContent || 'Generate More';
         if (generateBtn) generateBtn.textContent = 'Generating...';
@@ -1604,7 +1605,7 @@ export const App = {
                     return;
                 }
 
-                const generateBtn = document.querySelector(`[data-path="${path}"] .generate-btn .btn-text`);
+                const generateBtn = document.querySelector(`[data-path="${CSS.escape(path)}"] .generate-btn .btn-text`);
                 if (generateBtn) generateBtn.textContent = 'Generating...';
 
                 // Wait a tick to show loading state
@@ -1632,13 +1633,13 @@ export const App = {
                 UI.showNotification(`Hybrid generation failed: ${error.message}`);
             } finally {
                 UI.toggleLoader(path, false);
-                const generateBtn = document.querySelector(`[data-path="${path}"] .generate-btn .btn-text`);
+                const generateBtn = document.querySelector(`[data-path="${CSS.escape(path)}"] .generate-btn .btn-text`);
                 if (generateBtn) generateBtn.textContent = 'Generate Templates';
             }
             return;
         }
 
-        const pathElement = document.querySelector(`[data-path="${path}"]`);
+        const pathElement = document.querySelector(`[data-path="${CSS.escape(path)}"]`);
         const generateBtn = pathElement?.querySelector('.generate-btn .btn-text');
         if (generateBtn) generateBtn.textContent = 'Generating...';
 

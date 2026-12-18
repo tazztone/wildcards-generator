@@ -1,27 +1,40 @@
-name: Auto-merge Jules 
-on: 
-  pull_request: 
-    types: 
-      - opened 
-      - synchronize 
-      - ready_for_review  # Added this so it triggers when you click "Ready for review" 
- 
-jobs: 
-  approve-and-merge: 
-    runs-on: ubuntu-latest 
-    # Run for Jules OR yourself (for testing) 
-    if: github.actor == 'google-labs-jules' || github.actor == 'tazztone' 
-    permissions: 
-      contents: write 
-      pull-requests: write 
-    steps: 
-      - name: Auto-manage PR 
-        env: 
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} 
-          PR_URL: ${{ github.event.pull_request.html_url }} 
-        run: | 
-          # 1. Mark as ready for review (if it is a draft) 
-          gh pr ready "$PR_URL" || true 
-           
-          # 2. Merge immediately 
-          gh pr merge --auto --merge --delete-branch "$PR_URL" 
+name: Auto-merge Jules
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - ready_for_review
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test:unit
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+
+  approve-and-merge:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.actor == 'google-labs-jules' || github.actor == 'tazztone'
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Auto-manage PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr ready "$PR_URL" || true
+          gh pr merge --auto --merge --delete-branch "$PR_URL"

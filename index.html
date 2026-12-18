@@ -4,46 +4,37 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI-Powered Wildcard Generator (v2.16)</title>
+    <title>AI-Powered Wildcard Generator (v2.21)</title>
     <!-- SEO & Meta -->
     <meta name="description"
         content="A powerful, standalone Single Page Application (SPA) for organizing, managing, and generating dynamic wildcards for AI image generation prompts.">
-    <link rel="canonical" href="YOUR_WEBSITE_URL" />
 
     <!-- Open Graph / Facebook -->
     <meta property="og:type" content="website">
-    <meta property="og:url" content="YOUR_WEBSITE_URL">
-    <meta property="og:title" content="AI-Powered Wildcard Generator (v2.16)">
+    <meta property="og:title" content="AI-Powered Wildcard Generator (v2.21)">
     <meta property="og:description"
         content="A powerful, standalone Single Page Application (SPA) for organizing, managing, and generating dynamic wildcards for AI image generation prompts.">
-    <meta property="og:image" content="YOUR_WEBSITE_URL/assets/image.png">
+    <meta property="og:image" content="assets/image.png">
 
     <!-- Twitter -->
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:url" content="YOUR_WEBSITE_URL">
-    <meta name="twitter:title" content="AI-Powered Wildcard Generator (v2.16)">
+    <meta name="twitter:title" content="AI-Powered Wildcard Generator (v2.21)">
     <meta name="twitter:description"
         content="A powerful, standalone Single Page Application (SPA) for organizing, managing, and generating dynamic wildcards for AI image generation prompts.">
-    <meta name="twitter:image" content="YOUR_WEBSITE_URL/assets/image.png">
-    <!-- TODO: Preload critical CSS/JS for faster First Contentful Paint -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.9/purify.min.js"></script>
+    <meta name="twitter:image" content="assets/image.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
-    <link rel="stylesheet" href="css/wildcards.css">
+    <link rel="stylesheet" href="/css/wildcards.css">
     <!-- Mind Elixir Mindmap (Local Vendor) -->
-    <link rel="stylesheet" href="vendor/mind-elixir/style.css">
+    <link rel="stylesheet" href="/vendor/mind-elixir/style.css">
     <link rel="manifest" href="assets/manifest.json">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
     <meta name="theme-color" content="#4f46e5">
-    <script>
-        if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('sw.js')
-                .then(reg => console.log('SW registered:', reg.scope))
-                .catch(err => console.error('SW registration failed:', err));
-        }
-    </script>
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Wildcards">
 </head>
 
 <body class="antialiased">
@@ -53,6 +44,9 @@
         to content</a>
 
     <div id="aria-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="offline-indicator" class="hidden bg-amber-900/90 border-b border-amber-700 text-amber-100 text-xs font-medium text-center py-1.5 px-4" role="status" aria-live="polite">
+        Offline Mode — local editing and YAML export remain available; AI generation requires a connection.
+    </div>
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
     <div id="loading-overlay"
@@ -153,6 +147,14 @@
 
             <div
                 class="flex items-center gap-3 bg-gray-800/40 backdrop-blur-md p-1.5 rounded-full border border-gray-700/50 shadow-lg">
+                <button id="pwa-install-btn" class="hidden p-2 rounded-full hover:bg-white/10 text-indigo-300 transition-colors"
+                    title="Install Wildcards Generator as a standalone app"
+                    aria-label="Install App">
+                    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                            d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                    </svg>
+                </button>
                 <button id="theme-toggle" class="p-2 rounded-full hover:bg-white/10 text-gray-300 transition-colors"
                     title="Switch between Light and Dark visual themes. Your preference is saved locally."
                     aria-label="Toggle Theme">
@@ -1453,7 +1455,7 @@
     <main id="wildcard-container" class="space-y-4" tabindex="-1"></main>
     </div>
 
-    <script src="js/main.js" type="module"></script>
+    <script src="/js/main.ts" type="module"></script>
 
     <template id="category-template">
         <details class="glass-panel glass-panel-hover rounded-lg mb-2 group accordion-details">

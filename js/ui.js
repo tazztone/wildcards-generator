@@ -2,16 +2,35 @@ import { State } from './state.js';
 import { sanitize, escapeHtml, debounce, truncate } from './utils.js';
 import { Config, saveConfig, saveApiKey, getEffectivePrompt, setCustomPrompt, isUsingDefault, resetToDefault } from './config.js';
 import { Api } from './api.js';
-import { Logger } from './logger.js';
-
-// TODO: Implement virtual scrolling for large wildcard collections (1000+ items)
-
-// TODO: Add skeleton loading states for async operations
+import {
+    showNotificationDialog,
+    showToastNotification,
+    showConfirmModal
+} from './ui/dialogs.js';
+import {
+    bindLogPanelListeners,
+    bindLogCopyDelegation,
+    exportApiLogs,
+    importApiLogs,
+    renderApiLogs,
+    generateCurlCommand,
+    copyTextToClipboard
+} from './ui/logs.js';
+import {
+    runSearch,
+    clearSearchHighlights,
+    applySearchHighlights,
+    highlightTextInElement,
+    focusCategoryPath,
+    renderPathBreadcrumbs
+} from './ui/search.js';
 
 export const UI = {
+    /** @type {Record<string, any>} */
     elements: {},
     _settingsDirty: false, // Track if settings have been modified since dialog opened
     _newlyAdded: new Map(), // Track newly added items by path: Map<string, Set<string>>
+    _renderedLogsMap: new Map(), // Map<string, Object> for delegated log copy actions
 
     /**
      * Mark items as newly added to highlight them in the UI
@@ -392,49 +411,40 @@ export const UI = {
                         saveConfig();
 
                         // Refresh mindmap if active to update layout calculations
-                        // @ts-ignore
-                        if (document.body.classList.contains('view-mindmap') && window.Mindmap) {
-                            // @ts-ignore
-                            window.Mindmap.refresh();
+                        if (document.body.classList.contains('view-mindmap') || document.body.classList.contains('view-dual')) {
+                            import('./modules/mindmap.js').then(({ Mindmap }) => {
+                                if (Mindmap.isInitialized) Mindmap.refresh();
+                            }).catch(err => console.error('Failed to refresh mindmap:', err));
                         }
                     }
                 });
             }
         });
 
+        // Lazy category hydration when any <details data-lazy="true"> opens (toggle does not bubble, so capture phase is required)
+        this.elements.container?.addEventListener('toggle', (e) => {
+            const target = /** @type {HTMLElement} */ (e.target);
+            if (target && target.tagName === 'DETAILS' && /** @type {HTMLDetailsElement} */ (target).open) {
+                this.hydrateCategory(/** @type {HTMLDetailsElement} */ (target));
+            }
+        }, true);
+
         // Debug Logs Handlers
         this.setupLogListeners();
+        bindLogCopyDelegation(this._logUiContext());
+    },
 
-        // Event delegation for copy buttons in logs
-        document.getElementById('api-logs-container')?.addEventListener('click', async (e) => {
-            const target = /** @type {HTMLElement} */ (e.target);
-            const copyBtn = target.closest('.copy-log-resp-btn');
-            if (copyBtn) {
-                const logId = copyBtn.getAttribute('data-id');
-                const log = Api.getLogs().find(l => l.id === logId);
-                if (log && log.response) {
-                    try {
-                        const textToCopy = typeof log.response === 'string' ? log.response : JSON.stringify(log.response, null, 2);
-                        await navigator.clipboard.writeText(textToCopy);
-
-                        // Visual feedback
-                        const originalText = copyBtn.innerHTML;
-                        copyBtn.innerHTML = '✅ Copied!';
-                        copyBtn.classList.remove('bg-indigo-900/40', 'text-indigo-300');
-                        copyBtn.classList.add('bg-green-900/40', 'text-green-400');
-
-                        setTimeout(() => {
-                            copyBtn.innerHTML = originalText;
-                            copyBtn.classList.add('bg-indigo-900/40', 'text-indigo-300');
-                            copyBtn.classList.remove('bg-green-900/40', 'text-green-400');
-                        }, 2000);
-                    } catch (err) {
-                        console.error('Failed to copy log:', err);
-                        UI.showToast('Failed to copy to clipboard', 'error');
-                    }
-                }
-            }
-        });
+    _logUiContext() {
+        return {
+            renderedLogsMap: this._renderedLogsMap,
+            showToast: this.showToast.bind(this),
+            showNotification: this.showNotification.bind(this),
+            showConfirmDialog: this.showConfirmDialog.bind(this),
+            renderLogs: this.renderLogs.bind(this),
+            handleExportLogs: this.handleExportLogs.bind(this),
+            handleImportLogs: this.handleImportLogs.bind(this),
+            copyToClipboard: this.copyToClipboard.bind(this)
+        };
     },
 
     sortKeys(keys, parentPath) {
@@ -522,242 +532,27 @@ export const UI = {
     },
 
     setupLogListeners() {
-        document.getElementById('refresh-logs-btn')?.addEventListener('click', () => this.renderLogs());
-
-        document.getElementById('clear-logs-btn')?.addEventListener('click', async () => {
-            if (confirm('Are you sure you want to clear ALL logs? This cannot be undone.')) {
-                await Logger.clear();
-                this.renderLogs();
-                this.showToast('Logs cleared successfully', 'success');
-            }
-        });
-
-        document.getElementById('export-logs-btn')?.addEventListener('click', () => this.handleExportLogs());
-
-        document.getElementById('import-logs-btn')?.addEventListener('click', () => {
-            // Create a hidden file input if not exists
-            let input = /** @type {HTMLInputElement} */ (document.getElementById('logs-file-input'));
-            if (!input) {
-                input = document.createElement('input');
-                input.id = 'logs-file-input';
-                input.type = 'file';
-                input.accept = '.json';
-                input.style.display = 'none';
-                document.body.appendChild(input);
-
-                input.addEventListener('change', (e) => this.handleImportLogs(e));
-            }
-            input.click();
-        });
-
-        // Filter listeners
-        const filterEvents = ['change', 'input'];
-        filterEvents.forEach(evt => {
-            document.getElementById('logs-filter-status')?.addEventListener(evt, () => this.renderLogs());
-            document.getElementById('logs-filter-date-start')?.addEventListener(evt, () => this.renderLogs());
-            document.getElementById('logs-filter-date-end')?.addEventListener(evt, () => this.renderLogs());
-            document.getElementById('logs-filter-search')?.addEventListener(evt, () => {
-                // simple debounce for search
-                clearTimeout(this._logSearchTimeout);
-                this._logSearchTimeout = setTimeout(() => this.renderLogs(), 300);
-            });
-        });
-
-        // Auto-Delete Setting Listener
-        document.getElementById('config-log-auto-delete')?.addEventListener('change', (e) => {
-            const val = parseInt(/** @type {HTMLInputElement} */(e.target).value, 10);
-            if (!isNaN(val) && val >= 0) {
-                Config.LOG_AUTO_DELETE_DAYS = val;
-                saveConfig();
-                if (val > 0) {
-                    Logger.deleteOlderThan(val).then(count => {
-                        if (count > 0) this.showToast(`Pruned ${count} old logs`, 'info');
-                    });
-                }
-            }
-        });
+        bindLogPanelListeners(this._logUiContext());
     },
 
     async handleExportLogs() {
-        const btn = /** @type {HTMLButtonElement} */ (document.getElementById('export-logs-btn'));
-        const originalText = btn.innerHTML;
-        try {
-            btn.innerHTML = '⏳ Exporting...';
-            btn.disabled = true;
-
-            const logs = await Logger.getAll();
-            const blob = new Blob([JSON.stringify(logs, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `wildcards-api-logs-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.json`;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-
-            this.showToast(`Exported ${logs.length} logs`, 'success');
-        } catch (error) {
-            console.error("Export failed:", error);
-            this.showNotification(`Export failed: ${error.message}`);
-        } finally {
-            btn.innerHTML = originalText;
-            btn.disabled = false;
-        }
+        return exportApiLogs(this._logUiContext());
     },
 
     async handleImportLogs(e) {
-        const file = /** @type {HTMLInputElement} */ (e.target).files[0];
-        if (!file) return;
-
-        try {
-            const text = await file.text();
-            const logs = JSON.parse(text);
-
-            if (!Array.isArray(logs)) throw new Error("Invalid log file format");
-
-            const count = await Logger.import(logs);
-            this.showToast(`Imported ${count} logs successfully`, 'success');
-            this.renderLogs();
-        } catch (error) {
-            console.error("Import failed:", error);
-            this.showNotification(`Import failed: ${error.message}`);
-        }
-
-        // Reset input
-        e.target.value = '';
+        return importApiLogs(e, this._logUiContext());
     },
 
     async renderLogs() {
-        const container = document.getElementById('api-logs-container');
-        if (!container) return;
-
-        // Get filter values
-        const statusFilter = /** @type {HTMLSelectElement} */ (document.getElementById('logs-filter-status'))?.value || 'all';
-        const searchQuery = /** @type {HTMLInputElement} */ (document.getElementById('logs-filter-search'))?.value.toLowerCase() || '';
-        const dateStartStr = /** @type {HTMLInputElement} */ (document.getElementById('logs-filter-date-start'))?.value;
-        const dateEndStr = /** @type {HTMLInputElement} */ (document.getElementById('logs-filter-date-end'))?.value;
-
-        try {
-            let logs;
-            if (dateStartStr || dateEndStr) {
-                const start = dateStartStr ? new Date(dateStartStr).getTime() : 0;
-                // End of day for end date
-                const end = dateEndStr ? new Date(dateEndStr).setHours(23, 59, 59, 999) : Date.now() + 86400000;
-                logs = await Logger.query({ start, end, limit: 1000 });
-            } else {
-                logs = await Logger.getRecent(200);
-            }
-
-            // Update Badge
-            const badge = document.getElementById('logs-count-badge');
-            if (badge) {
-                const count = logs.length;
-                badge.textContent = count > 999 ? '999+' : String(count);
-                if (count > 0) badge.classList.remove('hidden');
-                else badge.classList.add('hidden');
-            }
-
-            const filtered = logs.filter(log => {
-                if (statusFilter !== 'all') {
-                    if (statusFilter === 'error' && log.status !== 'error') return false;
-                    if (statusFilter === 'success' && log.status !== 'success') return false;
-                }
-                if (searchQuery) {
-                    const searchStr = (log.url + JSON.stringify(log.payload || '') + JSON.stringify(log.response || '') + (log.error || '')).toLowerCase();
-                    if (!searchStr.includes(searchQuery)) return false;
-                }
-                return true;
-            });
-
-            if (filtered.length === 0) {
-                container.innerHTML = '<p class="text-sm text-gray-500 text-center py-8">No matching logs found.</p>';
-                return;
-            }
-
-            container.innerHTML = filtered.map(log => `
-                <div class="log-entry bg-gray-900/50 rounded-lg border border-gray-700 overflow-hidden mb-4 last:mb-0">
-                    <div class="flex items-center justify-between p-2 bg-gray-800/80 border-b border-gray-700">
-                        <div class="flex items-center gap-2">
-                            <span class="text-[10px] font-mono px-2 py-0.5 rounded ${log.status === 'success' ? 'bg-green-900/40 text-green-400' : log.status === 'error' ? 'bg-red-900/40 text-red-400' : 'bg-yellow-900/40 text-yellow-400'}">
-                                ${log.status.toUpperCase()}
-                            </span>
-                            <span class="text-[10px] text-gray-500 font-mono">${log.timestamp}</span>
-                            <span class="text-xs text-indigo-400 font-medium truncate max-w-[250px]" title="${sanitize(log.url)}">${sanitize(truncate(log.url, 50, 'start'))}</span>
-                        </div>
-                        <div class="flex items-center gap-2">
-                             <button class="text-[10px] bg-gray-700 hover:bg-gray-600 px-2 py-0.5 rounded transition-colors"
-                                onclick="UI.copyToClipboard('${this.generateCurl(log).replace(/'/g, "\\'")}')">
-                                Copy cURL
-                            </button>
-                            <span class="text-[10px] text-gray-500">${log.duration}ms</span>
-                        </div>
-                    </div>
-                    <div class="p-3 space-y-3">
-                        <details class="group">
-                            <summary class="text-xs text-gray-400 hover:text-gray-200 cursor-pointer select-none flex items-center gap-2">
-                                <span class="transition-transform group-open:rotate-90">▶</span>
-                                📤 Request Details
-                            </summary>
-                            <div class="mt-2 space-y-2 pl-4 border-l border-gray-700">
-                                 <div class="text-[10px] text-gray-500 font-mono">
-                                    <div class="font-bold text-indigo-300 mb-1">Headers:</div>
-                                    <pre>${JSON.stringify(log.headers, null, 2)}</pre>
-                                 </div>
-                                 <div class="text-[10px] text-gray-400 font-mono">
-                                    <div class="font-bold text-indigo-300 mb-1">Payload:</div>
-                                    <pre class="bg-black/30 p-2 rounded max-h-40 overflow-auto custom-scrollbar whitespace-pre-wrap">${JSON.stringify(log.payload, null, 2)}</pre>
-                                 </div>
-                            </div>
-                        </details>
-                        <details class="group" open>
-                            <summary class="text-xs text-gray-400 hover:text-gray-200 cursor-pointer select-none flex items-center justify-between gap-2">
-                                <div class="flex items-center gap-2">
-                                    <span class="transition-transform group-open:rotate-90">▶</span>
-                                    📥 Raw Response
-                                </div>
-                                <button class="copy-log-resp-btn text-[10px] bg-indigo-900/40 hover:bg-indigo-800 text-indigo-300 px-2 py-0.5 rounded transition-colors flex items-center gap-1" 
-                                        data-id="${log.id}" onclick="event.stopPropagation();">
-                                    📋 Copy Response
-                                </button>
-                            </summary>
-                            <div class="mt-2 pl-4 border-l border-gray-700">
-                                <pre class="text-[10px] font-mono bg-black/40 p-2 rounded max-h-80 overflow-auto custom-scrollbar ${log.status === 'error' ? 'text-red-300' : 'text-green-300'} whitespace-pre-wrap">${sanitize(typeof log.response === 'string' ? log.response : JSON.stringify(log.response, null, 2))}</pre>
-                            </div>
-                        </details>
-                        ${log.error ? `<div class="text-[10px] text-red-400 font-mono bg-red-900/20 p-2 rounded border border-red-800/50">⚠️ Error: ${sanitize(log.error)}</div>` : ''}
-                    </div>
-                </div>
-            `).join('');
-
-        } catch (e) {
-            console.error("Failed to load selected logs:", e);
-            container.innerHTML = '<p class="text-sm text-red-500 text-center py-8">Failed to load logs from storage.</p>';
-        }
+        return renderApiLogs(this._renderedLogsMap);
     },
 
     generateCurl(log) {
-        let cmd = `curl -X POST '${log.url}'`;
-        if (log.headers) {
-            for (const [key, value] of Object.entries(log.headers)) {
-                cmd += ` -H '${key}: ${value}'`;
-            }
-        }
-        if (log.payload) {
-            cmd += ` -d '${JSON.stringify(log.payload)}'`;
-        }
-        return cmd;
+        return generateCurlCommand(log);
     },
 
     async copyToClipboard(text) {
-        try {
-            await navigator.clipboard.writeText(text);
-            this.showToast('Copied to clipboard!', 'success');
-        } catch (err) {
-            console.error('Failed to copy:', err);
-            this.showToast('Failed to copy', 'error');
-        }
+        return copyTextToClipboard(text, this.showToast.bind(this));
     },
 
     handleStateUpdate(e) {
@@ -800,23 +595,22 @@ export const UI = {
             const fullPath = key; // Top level
 
             if (type === 'delete' || value === undefined) {
-                const el = this.elements.container.querySelector(`details[data-path="${fullPath}"]`);
+                const el = this.elements.container.querySelector(`details[data-path="${CSS.escape(fullPath)}"]`);
                 if (el) el.remove();
             } else {
                 // Addition or full replace
                 // Check if exists
-                const existing = this.elements.container.querySelector(`details[data-path="${fullPath}"]`);
+                const existing = this.elements.container.querySelector(`details[data-path="${CSS.escape(fullPath)}"]`);
 
                 // Calculate index for tinting
                 const allKeys = Object.keys(State.state.wildcards || {}).sort((a, b) => a.localeCompare(b));
                 const index = allKeys.indexOf(key);
 
                 if (existing) {
-                    // Replace content? Or just update? For now, re-render category is safest for full object replacement
                     const newEl = this.createCategoryElement(key, value, 0, fullPath, index);
-                    // Preserve state (open/closed)
                     if (existing.hasAttribute('open')) {
                         newEl.setAttribute('open', '');
+                        this.hydrateCategory(newEl);
                     }
                     existing.replaceWith(newEl);
                 } else {
@@ -890,14 +684,15 @@ export const UI = {
         // 'Top' should be re-rendered.
         const parentEl = this.findElement(parentPath);
         if (parentEl && parentEl.tagName === 'DETAILS') {
-            const data = State.getObjectByPath(parentPath);
-            if (data) {
-                // Determine level
-                const level = parseInt(parentEl.classList.value.match(/level-(\d+)/)?.[1] || '0');
-                this.renderCategoryContent(parentEl, data, parentPath, level);
-                this.updateStats();
-                return;
+            if (parentEl.dataset.lazy !== 'true') {
+                const data = State.getObjectByPath(parentPath);
+                if (data) {
+                    const level = parseInt(parentEl.classList.value.match(/level-(\d+)/)?.[1] || '0', 10);
+                    this.renderCategoryContent(parentEl, data, parentPath, level);
+                }
             }
+            this.updateStats();
+            return;
         }
 
         // CASE 3: Instruction update
@@ -1399,7 +1194,7 @@ export const UI = {
     },
 
     findElement(path) {
-        return document.querySelector(`[data-path="${path}"]`);
+        return document.querySelector(`[data-path="${CSS.escape(path)}"]`);
     },
 
     renderApiSettings() {
@@ -1728,9 +1523,7 @@ export const UI = {
                     /** @type {HTMLButtonElement} */
                     const btn = /** @type {HTMLButtonElement} */ (e.currentTarget);
                     btn.classList.add('animate-spin');
-                    // Note: Api is imported in app.js and exposed globally
-                    // @ts-ignore
-                    window.Api?.testConnection(p.id, null, Config[`${p.id.toUpperCase()}_API_KEY`]).then(models => {
+                    Api.testConnection(p.id, null, Config[`${p.id.toUpperCase()}_API_KEY`]).then(models => {
                         this.populateModelList(p.id, models);
                         btn.classList.remove('animate-spin');
                         this.showToast(`Fetched ${models?.length || 0} models`, 'success');
@@ -1809,209 +1602,33 @@ export const UI = {
     },
 
     handleSearch(query) {
-        const normalizedQuery = query.toLowerCase().trim();
-        let matchCount = 0;
-
-        // Clear previous highlights before scanning
-        this.clearSearchHighlights();
-
-        const scan = (el) => {
-            let hasMatch = false;
-
-            // Check if this element matches
-            // It could be a category (details) or a wildcard card (div)
-            const path = el.dataset.path;
-            const nameEl = el.querySelector('.category-name, .wildcard-name');
-            const name = nameEl ? nameEl.textContent.toLowerCase() : '';
-
-            // Check wildcards inside if it's a card
-            let wildcardsMatch = false;
-            if (el.classList.contains('wildcard-card')) {
-                const chips = el.querySelectorAll('.chip .editable-name');
-                chips.forEach(chip => {
-                    if (chip.textContent.toLowerCase().includes(normalizedQuery)) wildcardsMatch = true;
-                });
-            }
-
-            // Check if logic matches
-            if (normalizedQuery === '' || name.includes(normalizedQuery) || wildcardsMatch) {
-                hasMatch = true;
-                matchCount++;
-            }
-
-            // Recursive check for children categories
-            // If I am a category, check my children. If any child matches, I must match (be visible)
-            // But if I match myself, my children might not, but I am visible.
-
-            // Actually, usually:
-            // If query is empty -> Show all.
-            // If query:
-            //   Show item if:
-            //     1. Name matches
-            //     2. Contains matching wildcards
-            //     3. Contains matching children
-
-            if (el.tagName === 'DETAILS') {
-                // Updated selectors to account for .accordion-wrapper
-                const children = el.querySelectorAll(':scope > .accordion-wrapper > .content-wrapper > .category-item, :scope > .accordion-wrapper > .content-wrapper > .grid > .wildcard-card');
-                let childMatched = false;
-                children.forEach(child => {
-                    if (scan(child)) childMatched = true;
-                });
-
-                if (childMatched) {
-                    hasMatch = true;
-                    el.open = true; // Auto expand to show result
-                }
-            }
-
-            if (hasMatch || normalizedQuery === '') {
-                el.classList.remove('hidden');
-            } else {
-                el.classList.add('hidden');
-            }
-
-            return hasMatch;
-        };
-
-        const topLevel = this.elements.container.querySelectorAll(':scope > .category-item');
-        topLevel.forEach(el => scan(el));
-
-        // Apply highlights after filtering if there's a query
-        if (normalizedQuery) {
-            this.applySearchHighlights(normalizedQuery);
-
-            // Also highlight in Mindmap view if available
-            // @ts-ignore
-            if (window.Mindmap?.highlightSearch) {
-                // @ts-ignore
-                window.Mindmap.highlightSearch(normalizedQuery);
-            }
-        } else {
-            // Clear mindmap highlights when search is cleared
-            // @ts-ignore
-            if (window.Mindmap?.highlightSearch) {
-                // @ts-ignore
-                window.Mindmap.highlightSearch('');
-            }
-        }
-
-        // Enhancement #6: Empty Search State
-        let emptyState = document.getElementById('search-empty-state');
-        if (matchCount === 0 && normalizedQuery !== '') {
-            if (!emptyState) {
-                emptyState = document.createElement('div');
-                emptyState.id = 'search-empty-state';
-                emptyState.className = 'text-center p-8 text-gray-500 animate-fade-in';
-                emptyState.setAttribute('aria-live', 'polite');
-                emptyState.setAttribute('aria-atomic', 'true');
-                emptyState.innerHTML = `
-                    <div class="text-4xl mb-2 opacity-50">🔍</div>
-                    <p class="text-lg">No wildcards found for "<span class="font-bold text-gray-400 search-term"></span>"</p>
-                    <button class="clear-search-link text-indigo-400 hover:text-indigo-300 underline mt-2 text-sm">Clear search</button>
-                `;
-                this.elements.container.appendChild(emptyState);
-
-                // Add click handler
-                const link = /** @type {HTMLElement | null} */ (emptyState.querySelector('.clear-search-link'));
-                if (link) link.onclick = () => {
-                    const searchInput = /** @type {HTMLInputElement | null} */ (document.getElementById('search-wildcards'));
-                    if (searchInput) {
-                        searchInput.value = '';
-                        searchInput.dispatchEvent(new Event('input'));
-                        searchInput.focus();
-                    }
-                };
-            }
-            const termSpan = emptyState.querySelector('.search-term');
-            if (termSpan) termSpan.textContent = query;
-            emptyState.classList.remove('hidden');
-        } else {
-            if (emptyState) emptyState.classList.add('hidden');
-        }
-
-        if (this.elements.searchResultsCount) {
-            this.elements.searchResultsCount.textContent = normalizedQuery ? `${matchCount} matches` : '';
-        }
+        runSearch(query, {
+            container: this.elements.container,
+            breadcrumbs: this.elements.breadcrumbs,
+            searchResultsCount: this.elements.searchResultsCount,
+            hydrateCategory: this.hydrateCategory.bind(this),
+            clearSearchHighlights: this.clearSearchHighlights.bind(this),
+            applySearchHighlights: this.applySearchHighlights.bind(this),
+            renderBreadcrumbs: this.renderBreadcrumbs.bind(this)
+        });
     },
 
-    /**
-     * Remove all search highlights from the UI
-     */
     clearSearchHighlights() {
-        document.querySelectorAll('mark.search-highlight').forEach(mark => {
-            const parent = mark.parentNode;
-            if (parent) {
-                parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
-                parent.normalize(); // Merge adjacent text nodes
-            }
-        });
+        clearSearchHighlights();
     },
 
-    /**
-     * Apply search highlights to matching text in visible elements
-     * @param {string} query - The normalized search query
-     */
     applySearchHighlights(query) {
-        if (!query) return;
-
-        const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-
-        // Combined DOM query to reduce layout thrashing and object creation
-        const selectors = [
-            '.category-item:not(.hidden) .category-name',
-            '.wildcard-card:not(.hidden) .wildcard-name',
-            '.wildcard-card:not(.hidden) .chip .editable-name'
-        ].join(', ');
-
-        document.querySelectorAll(selectors).forEach(el => {
-            this.highlightTextInElement(el, regex);
-        });
+        applySearchHighlights(query, this.highlightTextInElement.bind(this));
     },
 
-    /**
-     * Wrap matching text in an element with a highlight mark
-     * @param {Element} el - The element to highlight text in
-     * @param {RegExp} regex - The regex to match
-     */
     highlightTextInElement(el, regex) {
-        const text = el.textContent || '';
-        if (!regex.test(text)) return;
-
-        // Reset regex lastIndex for next use
-        regex.lastIndex = 0;
-
-        const fragment = document.createDocumentFragment();
-        let lastIndex = 0;
-        let match;
-
-        while ((match = regex.exec(text)) !== null) {
-            // Add text before match
-            if (match.index > lastIndex) {
-                fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
-            }
-            // Add highlighted match
-            const mark = document.createElement('mark');
-            mark.className = 'search-highlight';
-            mark.textContent = match[0];
-            fragment.appendChild(mark);
-            lastIndex = regex.lastIndex;
-        }
-
-        // Add remaining text
-        if (lastIndex < text.length) {
-            fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
-        }
-
-        // Replace element content
-        el.textContent = '';
-        el.appendChild(fragment);
+        highlightTextInElement(el, regex);
     },
 
     findCardElement(path) {
         // Can be a details (if it's a category) or a div (if it's a wildcard list)
         // Actually wildcard lists are div.bg-gray-700
-        return document.querySelector(`div[data-path="${path}"]`);
+        return document.querySelector(`div[data-path="${CSS.escape(path)}"]`);
     },
 
     toggleLoader(path, isLoading, streamText = null) {
@@ -2068,97 +1685,71 @@ export const UI = {
 
     // Focus Mode / Breadcrumbs
     focusPath(path) {
-        if (!path) {
-            this.elements.breadcrumbs.classList.add('hidden');
-            this.elements.container.classList.remove('focus-mode');
-            // Show all top level
-            this.elements.container.querySelectorAll('.category-item').forEach(el => el.classList.remove('hidden'));
-            return;
-        }
-
-        // Hide all top level items not in path
-        const rootKey = path.split('/')[0];
-        this.elements.container.querySelectorAll('.category-item.level-0').forEach(el => {
-            if (el.dataset.path !== rootKey) el.classList.add('hidden');
-            else el.classList.remove('hidden');
+        focusCategoryPath(path, {
+            container: this.elements.container,
+            breadcrumbs: this.elements.breadcrumbs,
+            hydrateCategory: this.hydrateCategory.bind(this),
+            renderBreadcrumbs: this.renderBreadcrumbs.bind(this)
         });
-
-        this.renderBreadcrumbs(path);
-        this.elements.breadcrumbs.classList.remove('hidden');
-
-        // Expand all details along the path
-        const parts = path.split('/');
-        let currentPath = '';
-        parts.forEach((part, index) => {
-            currentPath += (index > 0 ? '/' : '') + part;
-            // Search within container to avoid finding breadcrumb spans
-            const el = this.elements.container.querySelector(`[data-path="${currentPath}"]`);
-            if (el && el.tagName === 'DETAILS') {
-                el.open = true;
-            }
-        });
-
-        // Scroll to the target element
-        const targetEl = this.elements.container.querySelector(`[data-path="${path}"]`);
-        if (targetEl) {
-            targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
     },
 
     renderBreadcrumbs(path) {
-        if (!this.elements.breadcrumbs) return;
+        renderPathBreadcrumbs(path, this.elements.breadcrumbs);
+    },
 
+    /**
+     * Hydrates a lazy-rendered <details> category from current State on first expansion or programmatic access.
+     * @param {HTMLDetailsElement} element
+     */
+    hydrateCategory(element) {
+        if (!element || element.dataset.lazy !== 'true') return;
+        const path = element.dataset.path;
+        if (!path) return;
+        const data = State.getObjectByPath(path);
+        delete element.dataset.lazy;
+        if (data && typeof data === 'object') {
+            const level = parseInt(element.classList.value.match(/level-(\d+)/)?.[1] || '0', 10);
+            this.renderCategoryContent(element, data, path, level);
+        }
+    },
+
+    /**
+     * Hydrates all ancestor <details> along a slash-delimited path within a given root container.
+     * @param {string} path
+     * @param {Element} [root]
+     */
+    hydratePathAncestors(path, root = this.elements.container) {
+        if (!path || !root) return;
         const parts = path.split('/');
         let currentPath = '';
-        let html = `<span class="breadcrumb-item font-semibold" data-path="">Home</span>`;
-
-        parts.forEach((part, index) => {
-            currentPath += (index > 0 ? '/' : '') + part;
-            // Clean name
-            const name = part.replace(/_/g, ' ');
-            html += `<span class="breadcrumb-separator">/</span>`;
-            if (index === parts.length - 1) {
-                html += `<span class="breadcrumb-item text-indigo-400 font-bold" data-path="${currentPath}">${sanitize(name)}</span>`;
-            } else {
-                html += `<span class="breadcrumb-item" data-path="${currentPath}">${sanitize(name)}</span>`;
+        for (let i = 0; i < parts.length; i++) {
+            currentPath += (i > 0 ? '/' : '') + parts[i];
+            const el = root.querySelector(`details[data-path="${CSS.escape(currentPath)}"]`);
+            if (el && el.tagName === 'DETAILS') {
+                this.hydrateCategory(/** @type {HTMLDetailsElement} */ (el));
             }
-        });
-
-        this.elements.breadcrumbs.innerHTML = html;
-
-        // Bind clicks just for this render
-        this.elements.breadcrumbs.querySelectorAll('.breadcrumb-item').forEach(el => {
-            el.onclick = () => {
-                const targetPath = el.dataset.path;
-                const event = new CustomEvent('request-focus-path', { detail: { path: targetPath } });
-                document.dispatchEvent(event);
-            };
-        });
+        }
     },
 
     // Creation Methods (Copied & Adapted from wildcards.js)
 
     createCategoryElement(name, data, level, path, index = 0) {
         const element = document.createElement('details');
-        element.className = `glass-panel glass-panel-hover rounded-lg mb-2 group level-${level} category-item accordion-details`; // Added glass classes and accordion-details
+        element.className = `glass-panel glass-panel-hover rounded-lg mb-2 group level-${level} category-item accordion-details`;
 
-        // Remove old level tints if using glassmorphism, or keep them as subtle borders/accents
         if (level === 0) {
             element.classList.add(`category-tint-${(index % 10) + 1}`);
         }
 
-        // Special styling for Template Zone (0_TEMPLATES)
         if (path === '0_TEMPLATES') {
             element.classList.add('template-zone');
         }
 
         element.dataset.path = path;
+        element.dataset.lazy = 'true';
         element.draggable = true;
 
         element.innerHTML = this.getCategoryFolderHtml(name, data, path);
-
-        // Render children into the new inner wrapper
-        this.renderCategoryContent(element, data, path, level);
 
         return element;
     },
@@ -2415,70 +2006,15 @@ export const UI = {
         }
     },
 
+    /**
+     * @param {string} message
+     * @param {boolean} [isConfirmation]
+     * @param {((inputValue: string | null) => void) | null} [onConfirm]
+     * @param {boolean} [withInput]
+     * @param {Array<{text: string, class?: string, onClick: () => void}> | null} [customButtons]
+     */
     showNotification(message, isConfirmation = false, onConfirm = null, withInput = false, customButtons = null) {
-        this.elements.dialogMessage.innerHTML = '';
-        let inputElement = null;
-
-        if (message.trim().startsWith('<')) {
-            this.elements.dialogMessage.classList.remove('whitespace-pre-wrap');
-            if (window.DOMPurify) {
-                this.elements.dialogMessage.innerHTML = window.DOMPurify.sanitize(message);
-            } else {
-                // Fail closed: if DOMPurify fails to load, fall back to safe textContent
-                this.elements.dialogMessage.textContent = message;
-            }
-        } else {
-            this.elements.dialogMessage.classList.add('whitespace-pre-wrap');
-            const p = document.createElement('p');
-            p.textContent = message;
-            this.elements.dialogMessage.appendChild(p);
-        }
-
-        if (withInput) {
-            inputElement = document.createElement('input');
-            inputElement.type = 'text';
-            inputElement.className = 'bg-gray-900 border border-gray-600 rounded-md p-2 text-sm w-full mt-2';
-            this.elements.dialogMessage.appendChild(inputElement);
-            setTimeout(() => inputElement.focus(), 100);
-        }
-
-        this.elements.dialogConfirmButtons.classList.toggle('hidden', !isConfirmation && !customButtons);
-        this.elements.dialogClose.classList.toggle('hidden', isConfirmation || !!customButtons);
-
-        // Handle custom buttons
-        if (customButtons) {
-            this.elements.dialogConfirmButtons.innerHTML = '';
-            customButtons.forEach(btn => {
-                const b = document.createElement('button');
-                b.textContent = btn.text;
-                b.className = btn.class || 'bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded';
-                b.onclick = btn.onClick;
-                this.elements.dialogConfirmButtons.appendChild(b);
-            });
-        } else {
-            // Restore default buttons if needed (they might have been removed)
-            if (this.elements.dialogConfirmButtons.children.length === 0 || !this.elements.dialogConfirmButtons.contains(this.elements.dialogConfirm)) {
-                this.elements.dialogConfirmButtons.innerHTML = '';
-                this.elements.dialogConfirmButtons.appendChild(this.elements.dialogCancel);
-                this.elements.dialogConfirmButtons.appendChild(this.elements.dialogConfirm);
-            }
-
-            this.elements.dialogConfirm.onclick = () => {
-                this.elements.dialog.close('confirm');
-                if (onConfirm) onConfirm(inputElement ? inputElement.value : null);
-            };
-            this.elements.dialogCancel.onclick = () => this.elements.dialog.close('cancel');
-        }
-
-        this.elements.dialogClose.onclick = () => this.elements.dialog.close('close');
-
-        this.elements.dialog.showModal();
-
-        // Enhancement #9: Auto-focus first input
-        const firstInput = this.elements.dialog.querySelector('input:not([type="hidden"]), textarea, select');
-        if (firstInput) {
-            setTimeout(() => firstInput.focus(), 50);
-        }
+        showNotificationDialog(this.elements, message, isConfirmation, onConfirm, withInput, customButtons);
     },
 
     showHelp() {
@@ -2808,136 +2344,11 @@ export const UI = {
      * @returns {HTMLElement} The toast element
      */
     showToast(message, type = 'info', duration = 3000) {
-        const toast = document.createElement('div');
-        toast.className = `toast ${type}`;
-
-        // Structured content for toast
-        if (type === 'info' && duration === 0) {
-            const loader = document.createElement('div');
-            loader.className = 'loader-small';
-            toast.appendChild(loader);
-        }
-
-        const msgSpan = document.createElement('span');
-        msgSpan.className = 'toast-message';
-        msgSpan.textContent = message;
-        toast.appendChild(msgSpan);
-
-        // Check if a dialog is open - if so, render toast inside it for visibility
-        const openDialog = document.querySelector('dialog[open]');
-        if (openDialog) {
-            // Find or create a toast container inside the dialog
-            let dialogToastContainer = openDialog.querySelector('.dialog-toast-container');
-            if (!dialogToastContainer) {
-                dialogToastContainer = document.createElement('div');
-                dialogToastContainer.className = 'dialog-toast-container toast-container';
-                dialogToastContainer.setAttribute('aria-live', 'polite');
-                openDialog.appendChild(dialogToastContainer);
-            }
-            dialogToastContainer.appendChild(toast);
-        } else {
-            this.elements.toastContainer.appendChild(toast);
-        }
-
-        if (duration > 0) {
-            setTimeout(() => {
-                toast.classList.add('fade-out');
-                setTimeout(() => toast.remove(), 300);
-            }, duration);
-        }
-
-        return toast;
+        return showToastNotification(this.elements.toastContainer, message, type, duration);
     },
 
     showConfirmDialog(title, message, options = {}) {
-        return new Promise((resolve) => {
-            const { confirmText = 'Confirm', cancelText = 'Cancel', danger = false, rememberKey = null } = options;
-
-            // Check for remembered choice (only if 'rememberKey' is provided)
-            if (rememberKey && localStorage.getItem(rememberKey) === 'true') {
-                resolve(true);
-                return;
-            }
-
-            const dialog = document.createElement('dialog');
-            dialog.className = 'confirm-dialog bg-gray-800 rounded-lg p-0 shadow-xl border border-gray-700 max-w-sm w-full backdrop:bg-black/50 backdrop:backdrop-blur-sm';
-
-            // Build header
-            const headerDiv = document.createElement('div');
-            headerDiv.className = 'p-4 border-b border-gray-700/50';
-            const h3 = document.createElement('h3');
-            h3.className = 'text-lg font-bold text-gray-100';
-            h3.textContent = title;
-            headerDiv.appendChild(h3);
-
-            // Build body
-            const bodyDiv = document.createElement('div');
-            bodyDiv.className = 'p-4 text-gray-300 text-sm';
-            const p = document.createElement('p');
-            p.className = 'whitespace-pre-wrap';
-            p.textContent = message;
-            bodyDiv.appendChild(p);
-
-            if (rememberKey) {
-                const label = document.createElement('label');
-                label.className = 'flex items-center gap-2 mt-4 cursor-pointer text-gray-400 hover:text-gray-300 select-none';
-                const input = document.createElement('input');
-                input.type = 'checkbox';
-                input.id = 'confirm-remember-choice';
-                input.className = 'w-3.5 h-3.5 bg-gray-700 border-gray-600 rounded text-indigo-500 focus:ring-indigo-500';
-                const span = document.createElement('span');
-                span.textContent = "Don't ask again";
-                label.appendChild(input);
-                label.appendChild(span);
-                bodyDiv.appendChild(label);
-            }
-
-            // Build footer
-            const footerDiv = document.createElement('div');
-            footerDiv.className = 'p-3 bg-gray-900/50 flex justify-end gap-2 rounded-b-lg';
-            const cancelBtn = document.createElement('button');
-            cancelBtn.className = 'px-3 py-1.5 rounded text-sm text-gray-400 hover:text-white hover:bg-gray-700 transition-colors';
-            cancelBtn.id = 'btn-cancel';
-            cancelBtn.textContent = cancelText;
-            const confirmBtn = document.createElement('button');
-            confirmBtn.className = `px-3 py-1.5 rounded text-sm font-medium text-white ${danger ? 'bg-red-600 hover:bg-red-700' : 'bg-indigo-600 hover:bg-indigo-700'} transition-colors`;
-            confirmBtn.id = 'btn-confirm';
-            confirmBtn.textContent = confirmText;
-            footerDiv.appendChild(cancelBtn);
-            footerDiv.appendChild(confirmBtn);
-
-            dialog.appendChild(headerDiv);
-            dialog.appendChild(bodyDiv);
-            dialog.appendChild(footerDiv);
-
-            document.body.appendChild(dialog);
-            dialog.showModal();
-
-            const handleClose = (result) => {
-                if (rememberKey) {
-                    const remember = /** @type {HTMLInputElement} */ (dialog.querySelector('#confirm-remember-choice'))?.checked;
-                    // Only save if action was confirmed and "don't ask again" was checked
-                    if (result && remember) {
-                        localStorage.setItem(rememberKey, 'true');
-                    }
-                }
-
-                dialog.close();
-                dialog.remove();
-                resolve(result);
-            };
-
-
-
-            cancelBtn.addEventListener('click', () => handleClose(false));
-            confirmBtn.addEventListener('click', () => handleClose(true));
-
-            dialog.addEventListener('cancel', () => handleClose(false)); // Handle Escape key
-
-            // Focus confirm button by default for quick action
-            // @ts-ignore
-            confirmBtn.focus();
-        });
+        return showConfirmModal(title, message, options);
     },
 
     populateModelList(provider, models) {
@@ -3295,6 +2706,13 @@ export const UI = {
     highlightDuplicates(duplicates) {
         if (!duplicates || duplicates.length === 0) return;
 
+        // Hydrate lazy categories containing duplicates so their chips exist in the DOM
+        for (const d of duplicates) {
+            for (const loc of d.locations || []) {
+                this.hydratePathAncestors(loc.path);
+            }
+        }
+
         const duplicateMap = new Set(duplicates.map(d => d.normalized));
         const chips = document.querySelectorAll('.chip');
         let count = 0;
@@ -3356,6 +2774,9 @@ export const UI = {
      * @param {Array} duplicates - The duplicates array
      */
     _filterListToDuplicates(paths, duplicates) {
+        // Hydrate lazy categories along all duplicate paths before querying cards/details
+        paths.forEach(path => this.hydratePathAncestors(path));
+
         // Pre-calculate details map to avoid DOM querying inside loop
         /** @type {Map<string, HTMLDetailsElement>} */
         const detailsMap = new Map();

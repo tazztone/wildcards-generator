@@ -1,3 +1,6 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
         :root {
             /* User-adjustable variables */
             --card-height: 54px;
