@@ -361,6 +361,12 @@ export const UI = {
             setCustomPrompt('template', /** @type {HTMLTextAreaElement} */(e.target).value);
             this.updatePromptStatusBadge('template-prompt', 'CUSTOM_TEMPLATE_PROMPT');
         });
+        document.getElementById('settings-tab-prompts')?.addEventListener('click', (e) => {
+            const btn = /** @type {HTMLElement|null} */ (e.target)?.closest('.reset-prompt-btn[data-reset-prompt]');
+            if (btn) {
+                this.handleResetPrompt(/** @type {HTMLElement} */ (btn).dataset.resetPrompt);
+            }
+        });
 
         // API endpoint change handler - persist selection
         document.getElementById('api-endpoint')?.addEventListener('change', (e) => {
@@ -585,9 +591,6 @@ export const UI = {
             this.renderAll();
             return;
         }
-
-        const relevantKey = wildcardsPath[0];
-        const stringPath = wildcardsPath.join('/');
 
         // CASE 1: Top-level category added/removed
         if (wildcardsPath.length === 1) {
@@ -841,8 +844,8 @@ export const UI = {
         const themeToggle = document.getElementById('config-theme-toggle');
         if (themeToggle) {
             const isLight = document.documentElement.classList.contains('light');
-            const icon = themeToggle.querySelector('.theme-icon');
-            const label = themeToggle.querySelector('.theme-label');
+            const icon = themeToggle.querySelector('#theme-icon, .theme-icon');
+            const label = themeToggle.querySelector('#theme-label, .theme-label');
             if (icon) icon.textContent = isLight ? '☀️' : '🌙';
             if (label) label.textContent = isLight ? 'Light Mode' : 'Dark Mode';
         }
@@ -877,7 +880,6 @@ export const UI = {
         }
 
         // Filter mode: show all matching settings across all tabs
-        let matchCount = 0;
         const tabMatches = new Map();
 
         settingsGroups.forEach(group => {
@@ -887,7 +889,6 @@ export const UI = {
             group.classList.toggle('settings-search-highlight', matches && query.length > 1);
 
             if (matches) {
-                matchCount++;
                 // Track which tab this setting belongs to
                 const tabContent = group.closest('.settings-tab-content');
                 if (tabContent) {
@@ -932,7 +933,7 @@ export const UI = {
             this._autoSaveTimer = setInterval(() => {
                 // Trigger state save without notification
                 if (typeof State !== 'undefined' && State.state) {
-                    State.save(true); // silently save
+                    State.flushState();
                 }
             }, intervalMs);
         }
@@ -947,7 +948,7 @@ export const UI = {
         if (saved) {
             try {
                 return JSON.parse(saved);
-            } catch (e) {
+            } catch {
                 return ['default'];
             }
         }
@@ -1194,7 +1195,8 @@ export const UI = {
     },
 
     findElement(path) {
-        return document.querySelector(`[data-path="${CSS.escape(path)}"]`);
+        const root = this.elements.container || document;
+        return root.querySelector(`[data-path="${CSS.escape(path)}"]`);
     },
 
     renderApiSettings() {
@@ -1364,7 +1366,7 @@ export const UI = {
                     try {
                         await navigator.clipboard.writeText(apiKeyInput.value);
                         UI.showToast('API Key copied to clipboard', 'success');
-                    } catch (err) {
+                    } catch {
                         UI.showToast('Failed to copy', 'error');
                     }
                 } else {
@@ -1626,9 +1628,8 @@ export const UI = {
     },
 
     findCardElement(path) {
-        // Can be a details (if it's a category) or a div (if it's a wildcard list)
-        // Actually wildcard lists are div.bg-gray-700
-        return document.querySelector(`div[data-path="${CSS.escape(path)}"]`);
+        const root = this.elements.container || document;
+        return root.querySelector(`div[data-path="${CSS.escape(path)}"]`);
     },
 
     toggleLoader(path, isLoading, streamText = null) {
@@ -1773,7 +1774,7 @@ export const UI = {
 
         contentWrapper.innerHTML = '';
 
-        let keys = Object.keys(data).filter(k => k !== 'instruction');
+        let keys = Object.keys(data).filter(k => k !== 'instruction' && k !== '_id');
         const sortedKeys = this.sortKeys(keys, path);
 
         const leafNodes = [];
@@ -2309,7 +2310,6 @@ export const UI = {
 
             newGroupToggles.forEach(toggle => {
                 toggle.addEventListener('change', (e) => {
-                    const group = /** @type {HTMLInputElement} */(e.target).dataset.group;
                     const checked = /** @type {HTMLInputElement} */(e.target).checked;
                     // Or find by DOM structure if easier, but path matching is safer
                     // Actually, grouped rendering structure makes it easy:
@@ -2458,8 +2458,13 @@ export const UI = {
      * @param {string} promptType - 'system' or 'suggest'
      */
     handleResetPrompt(promptType) {
-        const textareaId = promptType === 'system' ? 'global-prompt' : 'suggestion-prompt';
-        const configKey = promptType === 'system' ? 'CUSTOM_SYSTEM_PROMPT' : 'CUSTOM_SUGGEST_PROMPT';
+        const promptMap = {
+            system: { textareaId: 'global-prompt', configKey: 'CUSTOM_SYSTEM_PROMPT' },
+            suggest: { textareaId: 'suggestion-prompt', configKey: 'CUSTOM_SUGGEST_PROMPT' },
+            template: { textareaId: 'template-prompt', configKey: 'CUSTOM_TEMPLATE_PROMPT' }
+        };
+        const target = promptMap[promptType] || promptMap.suggest;
+        const { textareaId, configKey } = target;
 
         resetToDefault(configKey);
 

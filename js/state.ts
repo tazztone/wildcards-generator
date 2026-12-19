@@ -593,7 +593,15 @@ export const State = {
             if (strategy === 'ai-smart' && aiDecisions) {
                 const keepPath = aiDecisions.get(dupe.normalized);
                 if (keepPath) {
-                    toRemove = dupe.locations.filter(loc => loc.path !== keepPath);
+                    const normalizeDecisionPath = (p: string) =>
+                        p.trim().replace(/\s*>\s*/g, '/').replace(/\s+/g, '_').toLowerCase();
+                    const normalizedKeep = normalizeDecisionPath(keepPath);
+                    const matched = dupe.locations.find(
+                        loc => loc.path === keepPath || normalizeDecisionPath(loc.path) === normalizedKeep
+                    );
+                    toRemove = matched
+                        ? dupe.locations.filter(loc => loc !== matched)
+                        : dupe.locations.slice(1);
                 } else {
                     toRemove = dupe.locations.slice(1);
                 }

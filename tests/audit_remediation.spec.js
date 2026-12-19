@@ -191,4 +191,72 @@ test.describe('Audit Remediation & Security Regressions', () => {
         expect(roundTrip.Fauna.Birds._id).toBe('cat_birds_2');
         expect(roundTrip.Fauna.Birds.wildcards).toEqual(['eagle', 'falcon', 'owl']);
     });
+
+    test('Prompt reset buttons avoid inline onclick and reset system, suggest, and template prompts', async ({ page }) => {
+        const inlineHandlers = await page.evaluate(() => document.querySelectorAll('[onclick]').length);
+        expect(inlineHandlers).toBe(0);
+
+        await page.locator('#settings-btn').click();
+        await page.locator('.settings-tab[data-tab="prompts"]').click();
+
+        await page.locator('#global-prompt').fill('custom sys');
+        await page.locator('#suggestion-prompt').fill('custom sug');
+        await page.locator('#template-prompt').fill('custom tpl');
+
+        await page.locator('.reset-prompt-btn[data-reset-prompt="template"]').click();
+        const afterTemplate = await page.evaluate(() => ({
+            templateInput: document.getElementById('template-prompt')?.value,
+            templateCfg: window.Config.CUSTOM_TEMPLATE_PROMPT,
+            suggestCfg: window.Config.CUSTOM_SUGGEST_PROMPT,
+            defaultTemplate: window.Config.DEFAULT_TEMPLATE_PROMPT
+        }));
+        expect(afterTemplate.templateCfg).toBeNull();
+        expect(afterTemplate.templateInput).toBe(afterTemplate.defaultTemplate);
+        expect(afterTemplate.suggestCfg).toBe('custom sug');
+
+        await page.locator('.reset-prompt-btn[data-reset-prompt="system"]').click();
+        await page.locator('.reset-prompt-btn[data-reset-prompt="suggest"]').click();
+        const afterAll = await page.evaluate(() => ({
+            sys: window.Config.CUSTOM_SYSTEM_PROMPT,
+            sug: window.Config.CUSTOM_SUGGEST_PROMPT
+        }));
+        expect(afterAll.sys).toBeNull();
+        expect(afterAll.sug).toBeNull();
+    });
+
+    test('Dual-Pane mirrors interactive edits and clears stale DOM on exit without shadowing List View', async ({ page }) => {
+        await page.evaluate(() => {
+            window.State.state.wildcards = {
+                DualCat: {
+                    DualLeaf: {
+                        instruction: 'initial',
+                        wildcards: ['alpha', 'beta']
+                    }
+                }
+            };
+            window.UI.renderAll();
+        });
+
+        await page.locator('#view-dual').click();
+        await page.waitForSelector('#dual-list details[data-path="DualCat"]');
+
+        await page.locator('#dual-list details[data-path="DualCat"] > summary').click();
+        const dualInstr = page.locator('#dual-list div[data-path="DualCat/DualLeaf"] input.custom-instructions-input');
+        await dualInstr.dblclick();
+        await dualInstr.fill('edited in dual pane');
+        await dualInstr.press('Enter');
+
+        const updatedInstr = await page.evaluate(() => window.State.state.wildcards.DualCat.DualLeaf.instruction);
+        expect(updatedInstr).toBe('edited in dual pane');
+
+        await page.locator('#view-list').click();
+        const afterExit = await page.evaluate(() => {
+            const dualListChildren = document.getElementById('dual-list')?.children.length ?? -1;
+            const found = window.UI.findElement('DualCat');
+            const insidePrimary = !!(found && document.getElementById('wildcard-container')?.contains(found));
+            return { dualListChildren, insidePrimary };
+        });
+        expect(afterExit.dualListChildren).toBe(0);
+        expect(afterExit.insidePrimary).toBe(true);
+    });
 });

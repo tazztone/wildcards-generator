@@ -42,6 +42,9 @@ test.describe('UI Logic Tests', () => {
             window.UI.renderAll();
         });
 
+        // Expand TopLevel to hydrate its lazily rendered SubCard body
+        await page.locator('details[data-path="TopLevel"] > summary').click();
+
         // Use specific selector to check the input for SubCard
         // SubCard is a wildcard card, so it's a div with data-path="TopLevel/SubCard"
         const inputVal = await page.locator('div[data-path="TopLevel/SubCard"] input.custom-instructions-input').inputValue();

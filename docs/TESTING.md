@@ -3,11 +3,14 @@
 ## Quick Start
 ```bash
 # Install dependencies
-npm install -D @playwright/test serve
+bun install
 npx playwright install chromium
 
-# Run all tests
-npx playwright test
+# Run unit tests (Vitest)
+npm run test:unit
+
+# Run all E2E tests (Playwright + Vite dev server)
+npm test
 ```
 
 ## Overview

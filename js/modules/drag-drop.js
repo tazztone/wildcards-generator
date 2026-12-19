@@ -225,7 +225,7 @@ export const DragDrop = {
      * Handles the dragend event - final cleanup.
      * @param {DragEvent} e 
      */
-    handleDragEnd(e) {
+    handleDragEnd(_e) {
         this.draggedPath = null;
         this.activeDropTarget = null;
         document.body.classList.remove('dragging-active');

@@ -64,4 +64,43 @@ describe('state core logic', () => {
             Swords: 'Items/Swords'
         });
     });
+
+    it('cleanDuplicates ai-smart matches formatted paths and never wipes all copies on mismatch', () => {
+        const storage = new Map<string, string>();
+        const origLocalStorage = (globalThis as any).localStorage;
+        (globalThis as any).localStorage = {
+            getItem: (k: string) => storage.get(k) ?? null,
+            setItem: (k: string, v: string) => storage.set(k, v),
+            removeItem: (k: string) => storage.delete(k)
+        };
+        try {
+            State._rawData.wildcards = {
+                Art_Styles: { Classic: { wildcards: ['oil painting', 'watercolor'] } },
+                Favorites: { Picks: { wildcards: ['oil painting', 'watercolor'] } }
+            };
+            State._initProxy();
+            State.clearHistory();
+            State._duplicatesCacheValid = false;
+
+            const { duplicates } = State.findDuplicates();
+            const aiDecisions = new Map<string, string>([
+                // LLM formatted path with " > " and spaces instead of "/" and "_"
+                ['oil painting', 'Art Styles > Classic'],
+                // Hallucinated/non-existent path should fall back to keeping one copy
+                ['watercolor', 'Nonexistent > Folder']
+            ]);
+
+            const removed = State.cleanDuplicates(duplicates, 'ai-smart', aiDecisions);
+            expect(removed).toBe(2);
+            expect(State._rawData.wildcards.Art_Styles.Classic.wildcards).toContain('oil painting');
+            expect(State._rawData.wildcards.Favorites.Picks.wildcards).not.toContain('oil painting');
+
+            const remainingWatercolors =
+                Number(State._rawData.wildcards.Art_Styles.Classic.wildcards.includes('watercolor')) +
+                Number(State._rawData.wildcards.Favorites.Picks.wildcards.includes('watercolor'));
+            expect(remainingWatercolors).toBe(1);
+        } finally {
+            (globalThis as any).localStorage = origLocalStorage;
+        }
+    });
 });

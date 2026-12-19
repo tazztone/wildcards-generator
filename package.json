@@ -7,11 +7,25 @@
     "doc": "docs",
     "test": "tests"
   },
-  "devDependencies": {
-    "@playwright/test": "^1.57.0",
-    "playwright": "^1.57.0",
-    "serve": "^14.2.5",
+  "dependencies": {
+    "dompurify": "^3.5.1",
+    "jszip": "^3.10.2",
     "yaml": "^2.8.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.57.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/dompurify": "^3.0.5",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "playwright": "^1.57.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   },
   "scripts": {
     "dev": "vite --port 3000 --host 0.0.0.0",
@@ -32,20 +46,5 @@
   "bugs": {
     "url": "https://github.com/tazztone/wildcards-generator-gemini/issues"
   },
-  "homepage": "https://github.com/tazztone/wildcards-generator-gemini#readme",
-  "dependencies": {
-    "@eslint/js": "^10.0.1",
-    "@tailwindcss/vite": "^4.3.5",
-    "@types/dompurify": "^3.0.5",
-    "@types/node": "^26.6.12",
-    "dompurify": "^3.5.1",
-    "eslint": "^10.17.0",
-    "globals": "^17.15.0",
-    "jszip": "^3.10.2",
-    "tailwindcss": "^4.3.5",
-    "typescript": "5.9.3",
-    "typescript-eslint": "^8.76.0",
-    "vite": "^8.4.4",
-    "vitest": "^5.1.2"
-  }
+  "homepage": "https://github.com/tazztone/wildcards-generator-gemini#readme"
 }

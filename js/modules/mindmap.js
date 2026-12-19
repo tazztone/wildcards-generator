@@ -408,7 +408,7 @@ const Mindmap = {
      * @param {MindElixirInstance} instance - Mind Elixir instance
      * @param {string} containerSelector - Container selector for context
      */
-    setupEventListeners(instance, containerSelector) {
+    setupEventListeners(instance, _containerSelector) {
         // Mind Elixir → State sync AND focus mode detection
         instance.bus.addListener('operation', (operation) => {
             if (this._syncLock) return;
@@ -572,6 +572,12 @@ const Mindmap = {
         listContainer?.classList.add('hidden');
         mindmapContainer?.classList.add('hidden');
         dualContainer?.classList.add('hidden');
+
+        // Clear Dual-Pane DOM mirror on exit so stale data-path nodes do not linger in the document
+        if (mode !== VIEW_MODES.DUAL) {
+            const dualList = document.getElementById('dual-list');
+            if (dualList) dualList.innerHTML = '';
+        }
 
         // Update body class for CSS-based control visibility
         document.body.classList.remove('view-list', 'view-mindmap', 'view-dual');
@@ -831,7 +837,7 @@ const Mindmap = {
      * Handle AI Generate action from context menu
      * @param {Object} dataIgnored - Ignored, using instance.currentNode
      */
-    handleGenerateAction(dataIgnored) {
+    handleGenerateAction(_dataIgnored) {
         // Retrieve reliable node from captured state (fallback to current)
         const node = this.lastContextNode || this.instance?.currentNode;
 
@@ -862,7 +868,7 @@ const Mindmap = {
      * Handle AI Suggest action from context menu
      * @param {Object} dataIgnored - Ignored, using captured state
      */
-    handleSuggestAction(dataIgnored) {
+    handleSuggestAction(_dataIgnored) {
         // Retrieve reliable node from captured state (fallback to current)
         const node = this.lastContextNode || this.instance?.currentNode;
 
@@ -1172,7 +1178,7 @@ const Mindmap = {
             const firstMatch = matchedNodes[0];
             try {
                 firstMatch.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
-            } catch (e) {
+            } catch {
                 // Fallback - center the view
                 this.instance.toCenter?.();
             }
@@ -1394,7 +1400,6 @@ const Mindmap = {
      * @returns {Object} Filtered wildcards data
      */
     _filterDataToPaths(wildcards, paths) {
-        const result = {};
 
         /**
          * Check if a path or any of its descendants is in the paths set

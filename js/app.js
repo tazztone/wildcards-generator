@@ -2,7 +2,7 @@ import { State } from './state.js';
 import { UI } from './ui.js';
 import { Api } from './api.js';
 import { Config, saveApiKey, saveConfig } from './config.js';
-import { debounce, sanitize, deepClone } from './utils.js';
+import { deepClone } from './utils.js';
 import { DragDrop } from './modules/drag-drop.js';
 import { ImportExport } from './modules/import-export.js';
 import { Settings } from './modules/settings.js';
@@ -86,10 +86,88 @@ export const App = {
         const signal = this.abortController.signal;
         // Event Delegation on Container for all dynamic interactions
 
-        // Touch events for better mobile experience (enables CSS :active state on iOS)
-        UI.elements.container.addEventListener('touchstart', () => {}, { signal, passive: true });
+        // Bind interactive list delegation on primary container and Dual-Pane mirror
+        const bindListInteractions = (el) => {
+            if (!el) return;
+            el.addEventListener('touchstart', () => {}, { signal, passive: true });
+            el.addEventListener('click', (e) => this.handleContainerClick(e), { signal });
+            el.addEventListener('change', (e) => this.handleContainerChange(e), { signal });
+            el.addEventListener('blur', (e) => this.handleContainerBlur(e), { capture: true, signal });
+            el.addEventListener('keydown', (e) => this.handleContainerKeydown(e), { signal });
 
-        UI.elements.container.addEventListener('click', (e) => this.handleContainerClick(e), { signal });
+            // Double-click to edit names (category names, wildcard names, chip text)
+            el.addEventListener('dblclick', (e) => {
+                const editableEl = e.target.closest('.editable-name');
+                if (editableEl && !editableEl.isContentEditable) {
+                    e.stopPropagation(); // Prevent category toggle
+                    this.enableEditing(editableEl);
+                }
+
+                const editableInput = e.target.closest('.editable-input');
+                if (editableInput && editableInput.readOnly) {
+                    e.preventDefault(); // Create standard behavior
+                    e.stopPropagation(); // Prevent category toggle
+                    this.enableEditing(editableInput);
+                }
+            }, { signal });
+
+            // Prevent category toggle when clicking buttons or during editing mode
+            // Also manually toggle when clicking readonly inputs (browsers block native toggle on <input>)
+            el.addEventListener('click', (e) => {
+                const summary = e.target.closest('summary');
+                if (summary) {
+                    // Check if clicking on a button (pin, delete) or edit icon
+                    if (e.target.closest('.pin-btn') || e.target.closest('.delete-btn') || e.target.classList.contains('edit-icon')) {
+                        e.preventDefault(); // Prevent toggle
+                        return;
+                    }
+                    // Check if any element in summary is in editing mode
+                    const editableInEditMode = summary.querySelector('[contenteditable="true"]');
+                    // Only check editable-input class (text inputs), not checkboxes
+                    const inputInEditMode = summary.querySelector('.editable-input:not([readonly])');
+                    if (editableInEditMode || inputInEditMode) {
+                        e.preventDefault(); // Prevent toggle while editing
+                        return;
+                    }
+                    // If clicking on a readonly input, manually toggle the details
+                    // (Browsers prevent native toggle on interactive elements inside summary)
+                    const clickedInput = e.target.closest('.editable-input');
+                    if (clickedInput && clickedInput.readOnly) {
+                        const details = summary.closest('details');
+                        if (details) {
+                            details.open = !details.open;
+                        }
+                        // Remove focus to avoid showing focus border on single click
+                        clickedInput.blur();
+                    }
+                }
+            }, { signal });
+
+            // Click on pencil icon also enables editing
+            el.addEventListener('click', (e) => {
+                if (e.target.classList.contains('edit-icon')) {
+                    const wrapper = e.target.closest('.editable-wrapper') || e.target.closest('.chip');
+                    if (!wrapper) return;
+
+                    const editableEl = wrapper.querySelector('.editable-name');
+                    if (editableEl && !editableEl.isContentEditable) {
+                        e.stopPropagation();
+                        this.enableEditing(editableEl);
+                        return;
+                    }
+
+                    const editableInput = wrapper.querySelector('.editable-input');
+                    if (editableInput && editableInput.readOnly) {
+                        e.stopPropagation();
+                        this.enableEditing(editableInput);
+                        return;
+                    }
+                }
+            }, { signal });
+        };
+
+        bindListInteractions(UI.elements.container);
+        bindListInteractions(document.getElementById('dual-list'));
 
         // Global Drag and Drop for YAML/JSON file import
         document.body.addEventListener('dragover', (e) => {
@@ -122,79 +200,6 @@ export const App = {
                     if (files.length > 0) {
                        UI.showToast('Please drop valid .yaml or .yml files', 'warning');
                     }
-                }
-            }
-        }, { signal });
-        UI.elements.container.addEventListener('change', (e) => this.handleContainerChange(e), { signal });
-        UI.elements.container.addEventListener('blur', (e) => this.handleContainerBlur(e), { capture: true, signal });
-        UI.elements.container.addEventListener('keydown', (e) => this.handleContainerKeydown(e), { signal });
-
-        // Double-click to edit names (category names, wildcard names, chip text)
-        UI.elements.container.addEventListener('dblclick', (e) => {
-            const editableEl = e.target.closest('.editable-name');
-            if (editableEl && !editableEl.isContentEditable) {
-                e.stopPropagation(); // Prevent category toggle
-                this.enableEditing(editableEl);
-            }
-
-            const editableInput = e.target.closest('.editable-input');
-            if (editableInput && editableInput.readOnly) {
-                e.preventDefault(); // Create standard behavior
-                e.stopPropagation(); // Prevent category toggle
-                this.enableEditing(editableInput);
-            }
-        }, { signal });
-
-        // Prevent category toggle when clicking buttons or during editing mode
-        // Also manually toggle when clicking readonly inputs (browsers block native toggle on <input>)
-        UI.elements.container.addEventListener('click', (e) => {
-            const summary = e.target.closest('summary');
-            if (summary) {
-                // Check if clicking on a button (pin, delete) or edit icon
-                if (e.target.closest('.pin-btn') || e.target.closest('.delete-btn') || e.target.classList.contains('edit-icon')) {
-                    e.preventDefault(); // Prevent toggle
-                    return;
-                }
-                // Check if any element in summary is in editing mode
-                const editableInEditMode = summary.querySelector('[contenteditable="true"]');
-                // Only check editable-input class (text inputs), not checkboxes
-                const inputInEditMode = summary.querySelector('.editable-input:not([readonly])');
-                if (editableInEditMode || inputInEditMode) {
-                    e.preventDefault(); // Prevent toggle while editing
-                    return;
-                }
-                // If clicking on a readonly input, manually toggle the details
-                // (Browsers prevent native toggle on interactive elements inside summary)
-                const clickedInput = e.target.closest('.editable-input');
-                if (clickedInput && clickedInput.readOnly) {
-                    const details = summary.closest('details');
-                    if (details) {
-                        details.open = !details.open;
-                    }
-                    // Remove focus to avoid showing focus border on single click
-                    clickedInput.blur();
-                }
-            }
-        }, { signal });
-
-        // Click on pencil icon also enables editing
-        UI.elements.container.addEventListener('click', (e) => {
-            if (e.target.classList.contains('edit-icon')) {
-                const wrapper = e.target.closest('.editable-wrapper') || e.target.closest('.chip');
-                if (!wrapper) return;
-
-                const editableEl = wrapper.querySelector('.editable-name');
-                if (editableEl && !editableEl.isContentEditable) {
-                    e.stopPropagation();
-                    this.enableEditing(editableEl);
-                    return;
-                }
-
-                const editableInput = wrapper.querySelector('.editable-input');
-                if (editableInput && editableInput.readOnly) {
-                    e.stopPropagation();
-                    this.enableEditing(editableInput);
-                    return;
                 }
             }
         }, { signal });
@@ -317,7 +322,7 @@ export const App = {
                             const safePayload = deepClone(result.stats.request.payload);
                             // Also check headers if we displayed them
                             payloadEl.textContent = JSON.stringify(safePayload, null, 2);
-                        } catch (e) {
+                        } catch {
                             payloadEl.textContent = String(result.stats.request.payload);
                         }
                     } else {
@@ -546,7 +551,7 @@ export const App = {
                         UI.showToast('Benchmark results copied to clipboard', 'success');
                         copyBtn.textContent = '✓ Copied';
                         setTimeout(() => { copyBtn.textContent = '📋 Copy'; }, 2000);
-                    } catch (err) {
+                    } catch {
                         UI.showToast('Failed to copy results', 'error');
                     }
                 };
@@ -748,7 +753,15 @@ export const App = {
         // Batch Select All
         document.getElementById('batch-select-all')?.addEventListener('change', (e) => {
             const checked = /** @type {HTMLInputElement} */ (e.target).checked;
-            document.querySelectorAll('.category-batch-checkbox, .card-batch-checkbox').forEach(cb => /** @type {HTMLInputElement} */(cb).checked = checked);
+            const root = UI.elements.container || document;
+            if (checked) {
+                let lazyDetails = root.querySelectorAll('details[data-lazy="true"]');
+                while (lazyDetails.length > 0) {
+                    lazyDetails.forEach(d => UI.hydrateCategory(/** @type {HTMLDetailsElement} */ (d)));
+                    lazyDetails = root.querySelectorAll('details[data-lazy="true"]');
+                }
+            }
+            root.querySelectorAll('.category-batch-checkbox, .card-batch-checkbox').forEach(cb => /** @type {HTMLInputElement} */(cb).checked = checked);
             this.lastCheckedBatch = null;
             this.updateBatchUI();
         }, { signal });
@@ -1039,6 +1052,14 @@ export const App = {
             if (target.classList.contains('category-batch-checkbox')) {
                 const details = target.closest('details');
                 if (details) {
+                    if (isChecked) {
+                        UI.hydrateCategory(details);
+                        let lazyChildren = details.querySelectorAll('details[data-lazy="true"]');
+                        while (lazyChildren.length > 0) {
+                            lazyChildren.forEach(d => UI.hydrateCategory(/** @type {HTMLDetailsElement} */ (d)));
+                            lazyChildren = details.querySelectorAll('details[data-lazy="true"]');
+                        }
+                    }
                     details.querySelectorAll('.category-batch-checkbox, .card-batch-checkbox').forEach(cb => {
                         /** @type {HTMLInputElement} */(cb).checked = isChecked;
                     });
@@ -1536,7 +1557,7 @@ export const App = {
         UI.toggleLoader(path, true);
 
         // Enhancement #3: Update button text during loading
-        const pathElement = document.querySelector(`[data-path="${CSS.escape(path)}"]`);
+        const pathElement = UI.findElement(path);
         const generateBtn = pathElement?.querySelector('.generate-btn .btn-text');
         const originalText = generateBtn?.textContent || 'Generate More';
         if (generateBtn) generateBtn.textContent = 'Generating...';
@@ -1605,7 +1626,7 @@ export const App = {
                     return;
                 }
 
-                const generateBtn = document.querySelector(`[data-path="${CSS.escape(path)}"] .generate-btn .btn-text`);
+                const generateBtn = UI.findElement(path)?.querySelector('.generate-btn .btn-text');
                 if (generateBtn) generateBtn.textContent = 'Generating...';
 
                 // Wait a tick to show loading state
@@ -1633,13 +1654,13 @@ export const App = {
                 UI.showNotification(`Hybrid generation failed: ${error.message}`);
             } finally {
                 UI.toggleLoader(path, false);
-                const generateBtn = document.querySelector(`[data-path="${CSS.escape(path)}"] .generate-btn .btn-text`);
+                const generateBtn = UI.findElement(path)?.querySelector('.generate-btn .btn-text');
                 if (generateBtn) generateBtn.textContent = 'Generate Templates';
             }
             return;
         }
 
-        const pathElement = document.querySelector(`[data-path="${CSS.escape(path)}"]`);
+        const pathElement = UI.findElement(path);
         const generateBtn = pathElement?.querySelector('.generate-btn .btn-text');
         if (generateBtn) generateBtn.textContent = 'Generating...';
 
@@ -1919,7 +1940,7 @@ export const App = {
             // Cache DOM elements for better performance in the loop
             /** @type {Map<string, HTMLElement>} */
             const cardMap = new Map();
-            document.querySelectorAll('.wildcard-card').forEach(card => {
+            (UI.elements.container || document).querySelectorAll('.wildcard-card').forEach(card => {
                 const path = /** @type {HTMLElement} */(card).dataset.path;
                 if (path) cardMap.set(path, /** @type {HTMLElement} */(card));
             });
@@ -1983,7 +2004,7 @@ export const App = {
                         // Scroll to item
                         const card = cardMap.get(task.path);
                         if (card) {
-                            try { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch(e){}
+                            try { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
                             // Expand parents if hidden? ensure visibility
                         }
 

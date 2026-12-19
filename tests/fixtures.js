@@ -17,6 +17,9 @@ const test = base.extend({
             window.localStorage.setItem('wildcards-visited', 'true');
         });
 
+        // Prevent external font fetches from hanging page.goto() load events
+        await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, (route) => route.abort());
+
         // Navigate to root
         await page.goto('/');
 

@@ -35,6 +35,11 @@ export function showNotificationDialog(
     withInput = false,
     customButtons: NotificationButton[] | null = null
 ): void {
+    if (!elements?.dialog || !elements?.dialogMessage) {
+        console.warn('[UI] Notification triggered before dialog elements initialized:', message);
+        return;
+    }
+
     elements.dialogMessage.innerHTML = '';
     let inputElement: HTMLInputElement | null = null;
 
