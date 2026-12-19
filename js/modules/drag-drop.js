@@ -11,6 +11,8 @@
 import { State } from '../state.js';
 import { UI } from '../ui.js';
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export const DragDrop = {
     /**
      * Reference to the currently active drop target element.
@@ -47,7 +49,7 @@ export const DragDrop = {
      */
     handleDragStart(e) {
         const target = /** @type {HTMLElement} */ (e.target).closest('[data-path]');
-        if (target) {
+        if (target && target.dataset.path && e.dataTransfer) {
             this.draggedPath = target.dataset.path;
             e.dataTransfer.setData('text/plain', this.draggedPath);
             e.dataTransfer.effectAllowed = 'move';
@@ -104,7 +106,7 @@ export const DragDrop = {
      */
     handleDragLeave(e) {
         const target = /** @type {HTMLElement} */ (e.target).closest('[data-path]');
-        if (target) {
+        if (target && (!e.relatedTarget || !target.contains(/** @type {Node} */ (e.relatedTarget)))) {
             target.classList.remove('drop-target-active', 'drop-line-before', 'drop-line-after', 'drop-inside');
             if (target === this.activeDropTarget) {
                 this.activeDropTarget = null;
@@ -121,14 +123,14 @@ export const DragDrop = {
         const target = /** @type {HTMLElement} */ (e.target).closest('[data-path]');
 
         // Capture draggedPath before cleanup
-        const srcPath = this.draggedPath;
+        const srcPath = this.draggedPath || e.dataTransfer?.getData('text/plain') || null;
         this.handleDragEnd(e); // Clean visuals immediately
 
         if (!target || !srcPath) return;
 
         const destPath = target.dataset.path;
 
-        if (srcPath === destPath) return;
+        if (!destPath || srcPath === destPath) return;
 
         // Determine position based on cursor location
         const rect = target.getBoundingClientRect();
@@ -146,8 +148,7 @@ export const DragDrop = {
             position = 'before';
         }
 
-        // Execute Move
-        State.saveStateToHistory();
+        // Execute Move (saves history only after validation succeeds)
         this.moveItem(srcPath, destPath, position);
     },
 
@@ -158,60 +159,54 @@ export const DragDrop = {
      * @param {string} position - 'before', 'after', or 'inside'
      */
     moveItem(srcPath, destPath, position) {
-        // 1. Get Source Data
-        const srcParent = State.getParentObjectByPath(srcPath);
-        const srcKey = srcPath.split('/').pop();
-        const srcData = srcParent[srcKey];
+        if (!srcPath || !destPath || srcPath === destPath) return;
 
-        // 2. Identify Dest Parent and Key
-        let destParent;
-
-        if (position === 'inside') {
-            destParent = State.getObjectByPath(destPath);
-            // Ensure it's not a wildcard leaf
-            if (Array.isArray(destParent.wildcards)) {
-                UI.showToast("Cannot drop inside a wildcard list", 'error');
-                return;
-            }
-        } else {
-            destParent = State.getParentObjectByPath(destPath);
-        }
-
-        // Validation: Cannot move parent inside child
+        // Validation: Cannot move parent inside itself or a child
         if (destPath.startsWith(srcPath + '/')) {
             UI.showToast("Cannot move parent inside child", 'error');
             return;
         }
 
-        // 3. Check for key collision in destination
-        // Allow dropping if srcParent === destParent (reordering/no-op)
-        // 3. Check for key collision in destination
-        // We must compare PATHS, not object references, because State.getParentObjectByPath returns NEW Proxy instances every time.
-        // srcParent !== destParent check implies different OBJECTS, but for proxies to same object, it's always true!
+        // 1. Get Source Data
+        const srcParent = State.getParentObjectByPath(srcPath);
+        const srcKey = srcPath.split('/').pop();
+        if (!srcParent || !srcKey || UNSAFE_KEYS.has(srcKey)) return;
+        if (!Object.prototype.hasOwnProperty.call(srcParent, srcKey)) return;
+        const srcData = srcParent[srcKey];
 
-        let destData = destParent[srcKey];
-        // If moving inside, destParent IS the target container.
-        // If moving before/after, destParent is the parent of the target.
+        // 2. Identify Dest Parent and Key
+        const destParent = position === 'inside'
+            ? State.getObjectByPath(destPath)
+            : State.getParentObjectByPath(destPath);
+        if (!destParent || typeof destParent !== 'object') return;
 
-        // Get actual parent path of destination to compare with source parent path
-        const srcParentPath = srcPath.substring(0, srcPath.lastIndexOf('/'));
-        let destParentPath;
-        if (position === 'inside') {
-            destParentPath = destPath;
-        } else {
-            destParentPath = destPath.substring(0, destPath.lastIndexOf('/'));
+        if (position === 'inside' && Array.isArray(destParent.wildcards)) {
+            UI.showToast("Cannot drop inside a wildcard list", 'error');
+            return;
         }
 
-        // Only block if we are moving to a DIFFERENT parent and the key exists
-        if (srcParentPath !== destParentPath && destData) {
+        // 3. Compare parent paths instead of Proxy references (proxies are recreated per lookup)
+        const srcParentPath = srcPath.substring(0, srcPath.lastIndexOf('/'));
+        const destParentPath = position === 'inside'
+            ? destPath
+            : destPath.substring(0, destPath.lastIndexOf('/'));
+
+        // Skip no-op moves within the same parent (tree keys are rendered alphabetically)
+        if (srcParentPath === destParentPath) {
+            return;
+        }
+
+        // Block overwriting an existing sibling in a different parent
+        if (Object.prototype.hasOwnProperty.call(destParent, srcKey)) {
             UI.showToast("Item with this name already exists in destination", 'error');
             return;
         }
 
-        // 4. Remove from Source
-        delete srcParent[srcKey];
+        // 4. Snapshot undo state only once the move is validated
+        State.saveStateToHistory();
 
-        // 5. Insert into Destination
+        // 5. Remove from Source and Insert into Destination
+        delete srcParent[srcKey];
         destParent[srcKey] = srcData;
 
         // TODO: Implement custom ordering (allow manual sort order, not just alphabetical)

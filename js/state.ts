@@ -3,6 +3,7 @@ import YAML from 'yaml';
 import { debounce, type DebouncedFunction } from './utils.js';
 
 const RESERVED_KEYS = new Set(['instruction', '_id', 'wildcards']);
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export type WildcardTree = Record<string, any>;
 
@@ -231,6 +232,9 @@ export const State = {
     categoryTags: {} as Record<string, any>,
     tagVersion: 0,
 
+    _lifecycleBound: false,
+    _suppressAutoSort: false,
+
     events: new EventTarget(),
 
     async init(): Promise<void> {
@@ -252,9 +256,12 @@ export const State = {
         this._initProxy();
         this.events.dispatchEvent(new CustomEvent('state-reset'));
 
-        const flushPending = () => this.flushState();
-        window.addEventListener('beforeunload', flushPending);
-        window.addEventListener('pagehide', flushPending);
+        if (!this._lifecycleBound) {
+            this._lifecycleBound = true;
+            const flushPending = () => this.flushState();
+            window.addEventListener('beforeunload', flushPending);
+            window.addEventListener('pagehide', flushPending);
+        }
 
         if (this._resolveReady) this._resolveReady(true);
     },
@@ -265,7 +272,13 @@ export const State = {
         this.state = createDeepProxy(this._rawData, [], (path, value, target, type) => {
             const lastKey = path[path.length - 1];
 
-            if (Array.isArray(target) && path.length >= 2 && path[path.length - 2] === 'wildcards' && lastKey !== 'length') {
+            if (
+                !this._suppressAutoSort &&
+                Array.isArray(target) &&
+                path.length >= 2 &&
+                path[path.length - 2] === 'wildcards' &&
+                lastKey !== 'length'
+            ) {
                 target.sort((a, b) => String(a || '').localeCompare(String(b || '')));
             }
 
@@ -299,7 +312,7 @@ export const State = {
             localStorage.setItem(Config.STORAGE_KEY, JSON.stringify(this._rawData));
         } catch (e: any) {
             console.error('Failed to save state:', e);
-            if (e && (e.name === 'QuotaExceededError' || e.code === 22)) {
+            if (e && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014)) {
                 this.events.dispatchEvent(new CustomEvent('notification', {
                     detail: 'Browser storage is full — recent changes could not be saved. Export your YAML backup and clear old history.'
                 }));
@@ -414,7 +427,7 @@ export const State = {
         try {
             localStorage.setItem(Config.HISTORY_KEY, JSON.stringify(this.history));
         } catch (e: any) {
-            if (e?.name === 'QuotaExceededError' || e?.code === 22) {
+            if (e?.name === 'QuotaExceededError' || e?.code === 22 || e?.code === 1014) {
                 console.warn('LocalStorage quota exceeded, trimming history...');
                 const halfSize = Math.max(5, Math.floor(this.history.length / 2));
                 this.history = this.history.slice(-halfSize);
@@ -434,8 +447,14 @@ export const State = {
     undo(): boolean {
         if (this.historyIndex > 0) {
             const oldData = this._rawData;
+            let newData: RawAppState;
+            try {
+                newData = JSON.parse(this.history[this.historyIndex - 1]);
+            } catch (e) {
+                console.error('Failed to parse undo snapshot:', e);
+                return false;
+            }
             this.historyIndex--;
-            const newData = JSON.parse(this.history[this.historyIndex]);
             const changes = deepDiff(oldData, newData);
 
             this._rawData = newData;
@@ -457,8 +476,14 @@ export const State = {
     redo(): boolean {
         if (this.historyIndex < this.history.length - 1) {
             const oldData = this._rawData;
+            let newData: RawAppState;
+            try {
+                newData = JSON.parse(this.history[this.historyIndex + 1]);
+            } catch (e) {
+                console.error('Failed to parse redo snapshot:', e);
+                return false;
+            }
             this.historyIndex++;
-            const newData = JSON.parse(this.history[this.historyIndex]);
             const changes = deepDiff(oldData, newData);
 
             this._rawData = newData;
@@ -485,7 +510,8 @@ export const State = {
         while (true) {
             pos = path.indexOf('/', start);
             const key = pos === -1 ? path.substring(start) : path.substring(start, pos);
-            if (obj === undefined || obj === null) return undefined;
+            if (UNSAFE_KEYS.has(key)) return undefined;
+            if (obj === undefined || obj === null || !Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
             obj = obj[key];
             if (pos === -1) break;
             start = pos + 1;
@@ -504,11 +530,13 @@ export const State = {
             const result: Record<string, any> = {};
             node.items.forEach((pair: any) => {
                 const key = String(pair.key?.value ?? pair.key);
+                if (UNSAFE_KEYS.has(key)) return;
                 const valueNode = pair.value;
                 let instruction = '';
                 if (valueNode && (valueNode.commentBefore || valueNode.comment)) {
-                    const raw = valueNode.commentBefore || valueNode.comment;
-                    if (raw && raw.includes('instruction:')) instruction = raw.split('instruction:')[1].trim();
+                    const raw = String(valueNode.commentBefore || valueNode.comment);
+                    const markerIdx = raw.indexOf('instruction:');
+                    if (markerIdx !== -1) instruction = raw.slice(markerIdx + 'instruction:'.length).trim();
                 }
 
                 const processedValue = this.processYamlNode(valueNode);
@@ -626,7 +654,11 @@ export const State = {
             toRemove.forEach(loc => {
                 let parent: any = this._rawData.wildcards;
                 for (const part of loc.path.split('/')) {
-                    if (parent && parent[part] !== undefined) {
+                    if (UNSAFE_KEYS.has(part)) {
+                        parent = undefined;
+                        break;
+                    }
+                    if (parent && Object.prototype.hasOwnProperty.call(parent, part) && parent[part] !== undefined) {
                         parent = parent[part];
                     } else {
                         parent = undefined;

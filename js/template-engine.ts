@@ -249,10 +249,10 @@ export const TemplateEngine = {
             if (usePhrase && template.phrases[role]) {
                 const phrases = template.phrases[role];
                 const phrase = phrases[Math.floor(Math.random() * phrases.length)];
-                replacement = phrase.replace(`{${role}}`, replacement);
+                replacement = phrase.replace(`{${role}}`, () => replacement);
             }
 
-            result = result.replace(placeholder, replacement);
+            result = result.replace(placeholder, () => replacement);
         }
 
         result = result

@@ -505,8 +505,12 @@ const Mindmap = {
             });
             Object.assign(State._rawData.wildcards, newWildcards);
 
+            State._duplicatesCacheValid = false;
+            State.tagVersion++;
+            State.saveCategoryTags();
             State.saveStateToHistory();
             State._saveToLocalStorage();
+            State.events.dispatchEvent(new CustomEvent('state-reset'));
 
             // Refresh UI if in dual mode
             if (this.currentView === VIEW_MODES.DUAL) {

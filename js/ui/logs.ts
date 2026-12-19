@@ -14,6 +14,28 @@ export interface LogUiContext {
     copyToClipboard: (text: string) => Promise<void>;
 }
 
+const MAX_LOG_IMPORT_BYTES = 10 * 1024 * 1024;
+
+function safeStringify(value: unknown, space?: number): string {
+    try {
+        return JSON.stringify(value ?? null, null, space);
+    } catch {
+        return String(value ?? '');
+    }
+}
+
+export function parseLocalDateBoundary(dateStr: string, endOfDay = false): number | undefined {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+    if (!match) return undefined;
+    const year = Number(match[1]);
+    const month = Number(match[2]) - 1;
+    const day = Number(match[3]);
+    const dt = endOfDay
+        ? new Date(year, month, day, 23, 59, 59, 999)
+        : new Date(year, month, day, 0, 0, 0, 0);
+    return Number.isNaN(dt.getTime()) ? undefined : dt.getTime();
+}
+
 /**
  * Generates a shell-safe cURL command for a logged API request.
  */
@@ -205,6 +227,9 @@ export async function importApiLogs(
     if (!file || !input) return;
 
     try {
+        if (file.size > MAX_LOG_IMPORT_BYTES) {
+            throw new Error('Log file exceeds the 10 MB import limit');
+        }
         const text = await file.text();
         const logs: unknown = JSON.parse(text);
 
@@ -236,8 +261,10 @@ export async function renderApiLogs(renderedLogsMap: Map<string, RequestLogEntry
     try {
         let logs: RequestLogEntry[];
         if (dateStartStr || dateEndStr) {
-            const start = dateStartStr ? new Date(dateStartStr).getTime() : 0;
-            const end = dateEndStr ? new Date(dateEndStr).setHours(23, 59, 59, 999) : Date.now() + 86400000;
+            const start = dateStartStr ? (parseLocalDateBoundary(dateStartStr, false) ?? 0) : 0;
+            const end = dateEndStr
+                ? (parseLocalDateBoundary(dateEndStr, true) ?? Date.now() + 86400000)
+                : Date.now() + 86400000;
             logs = await Logger.query({ start, end, limit: 1000 });
         } else {
             logs = await Logger.getRecent(200);
@@ -259,8 +286,8 @@ export async function renderApiLogs(renderedLogsMap: Map<string, RequestLogEntry
             if (searchQuery) {
                 const searchStr = (
                     String(log.url || '') +
-                    JSON.stringify(log.payload || '') +
-                    JSON.stringify(log.response || '') +
+                    safeStringify(log.payload || '') +
+                    safeStringify(log.response || '') +
                     String(log.error || '')
                 ).toLowerCase();
                 if (!searchStr.includes(searchQuery)) return false;
@@ -289,10 +316,10 @@ export async function renderApiLogs(renderedLogsMap: Map<string, RequestLogEntry
                 const safeId = escapeHtml(logKey);
                 const safeUrl = escapeHtml(String(log.url || ''));
                 const safeTruncUrl = escapeHtml(truncate(String(log.url || ''), 50, 'start'));
-                const safeHeaders = escapeHtml(JSON.stringify(log.headers ?? {}, null, 2));
-                const safePayload = escapeHtml(JSON.stringify(log.payload ?? null, null, 2));
+                const safeHeaders = escapeHtml(safeStringify(log.headers ?? {}, 2));
+                const safePayload = escapeHtml(safeStringify(log.payload ?? null, 2));
                 const rawResponse =
-                    typeof log.response === 'string' ? log.response : JSON.stringify(log.response ?? null, null, 2);
+                    typeof log.response === 'string' ? log.response : safeStringify(log.response ?? null, 2);
                 const safeResponse = escapeHtml(rawResponse);
                 const safeDuration = escapeHtml(String(log.duration ?? 0));
 

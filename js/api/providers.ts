@@ -60,6 +60,25 @@ function readInputValue(id: string): string {
 }
 
 /**
+ * Validates that a URL uses http: or https: and parses cleanly.
+ */
+export function isValidHttpUrl(rawUrl: string): boolean {
+    try {
+        const parsed = new URL(rawUrl.trim());
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Strips an optional leading "models/" prefix and URL-encodes the Gemini model ID.
+ */
+export function formatGeminiModelPath(model: string): string {
+    return encodeURIComponent(String(model || '').trim().replace(/^models\//i, ''));
+}
+
+/**
  * Redacts Authorization and x-goog-api-key headers before logging or returning debug metadata.
  */
 export function redactHeaders(headers: Record<string, string> = {}): Record<string, string> {
@@ -67,9 +86,13 @@ export function redactHeaders(headers: Record<string, string> = {}): Record<stri
     for (const key of Object.keys(sanitized)) {
         const lower = key.toLowerCase();
         if (lower === 'authorization' && typeof sanitized[key] === 'string') {
-            sanitized[key] = 'Bearer ****' + sanitized[key].slice(-4);
+            const rawToken = sanitized[key].replace(/^Bearer\s+/i, '');
+            const suffix = rawToken.length > 8 ? rawToken.slice(-4) : '';
+            sanitized[key] = `Bearer ****${suffix}`;
         } else if (lower === 'x-goog-api-key' && typeof sanitized[key] === 'string') {
-            sanitized[key] = '****' + sanitized[key].slice(-4);
+            const rawToken = sanitized[key];
+            const suffix = rawToken.length > 8 ? rawToken.slice(-4) : '';
+            sanitized[key] = `****${suffix}`;
         }
     }
     return sanitized;
@@ -143,7 +166,7 @@ export function prepareProviderRequest(
         apiKey = getKey('gemini-api-key', 'GEMINI_API_KEY');
         const model = getVal('gemini-model-name', 'MODEL_NAME_GEMINI') || 'gemini-2.5-flash';
         if (!apiKey) throw new Error('Gemini API key is not provided.');
-        url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        url = `https://generativelanguage.googleapis.com/v1beta/models/${formatGeminiModelPath(model)}:generateContent`;
         headers['x-goog-api-key'] = apiKey;
 
         const geminiGenConfig: GenerationConfig = { ...generationConfig };
@@ -180,13 +203,14 @@ export function prepareProviderRequest(
             getVal(
                 isCustom ? 'custom-model-name' : isGroq ? 'groq-model-name' : 'openrouter-model-name',
                 isCustom ? 'MODEL_NAME_CUSTOM' : isGroq ? 'MODEL_NAME_GROQ' : 'MODEL_NAME_OPENROUTER'
-            ) || (isCustom ? '' : isGroq ? 'llama-3.3-70b-versatile' : ':free');
+            ) || (isCustom ? '' : isGroq ? 'llama-3.3-70b-versatile' : '');
 
         if (!isCustom && !apiKey) throw new Error(`${isGroq ? 'Groq' : 'OpenRouter'} API key is not provided.`);
 
         if (isCustom) {
             const customUrl = getVal('custom-api-url', 'API_URL_CUSTOM');
             if (!customUrl) throw new Error('Custom API URL is not provided.');
+            if (!isValidHttpUrl(customUrl)) throw new Error('Custom API URL must use http:// or https://.');
             url = `${customUrl.replace(/\/$/, '')}/chat/completions`;
         } else if (isGroq) {
             url = 'https://api.groq.com/openai/v1/chat/completions';
@@ -218,9 +242,15 @@ export function prepareProviderRequest(
         if (topP !== undefined && topP !== 1.0) payload.top_p = topP;
 
         if (topK > 0) payload.top_k = topK;
-        if (Config.MODEL_FREQUENCY_PENALTY !== 0) payload.frequency_penalty = Config.MODEL_FREQUENCY_PENALTY;
-        if (Config.MODEL_PRESENCE_PENALTY !== 0) payload.presence_penalty = Config.MODEL_PRESENCE_PENALTY;
-        if (Config.MODEL_REPETITION_PENALTY !== 1) payload.repetition_penalty = Config.MODEL_REPETITION_PENALTY;
+        if (Config.MODEL_FREQUENCY_PENALTY !== undefined && Config.MODEL_FREQUENCY_PENALTY !== 0) {
+            payload.frequency_penalty = Config.MODEL_FREQUENCY_PENALTY;
+        }
+        if (Config.MODEL_PRESENCE_PENALTY !== undefined && Config.MODEL_PRESENCE_PENALTY !== 0) {
+            payload.presence_penalty = Config.MODEL_PRESENCE_PENALTY;
+        }
+        if (Config.MODEL_REPETITION_PENALTY !== undefined && Config.MODEL_REPETITION_PENALTY !== 1) {
+            payload.repetition_penalty = Config.MODEL_REPETITION_PENALTY;
+        }
         if (Config.MODEL_MIN_P > 0) payload.min_p = Config.MODEL_MIN_P;
         if (Config.MODEL_TOP_A > 0) payload.top_a = Config.MODEL_TOP_A;
         if (Config.MODEL_SEED > 0) payload.seed = Config.MODEL_SEED;
@@ -264,7 +294,8 @@ export async function testProviderConnection(
         let url = '';
         const requestOptions: RequestInit & { headers: Record<string, string> } = {
             method: 'GET',
-            headers: {}
+            headers: {},
+            signal: AbortSignal.timeout(30000)
         };
 
         const getKey = (id: string): string => explicitKey || readInputValue(id);
@@ -281,7 +312,8 @@ export async function testProviderConnection(
             const authUrl = 'https://openrouter.ai/api/v1/auth/key';
             const authOptions: RequestInit = {
                 method: 'GET',
-                headers: { Authorization: `Bearer ${apiKey}` }
+                headers: { Authorization: `Bearer ${apiKey}` },
+                signal: AbortSignal.timeout(30000)
             };
             const authResult = await fetchWithRetry(authUrl, authOptions, null, 3, 0, null);
 
@@ -302,6 +334,7 @@ export async function testProviderConnection(
         } else if (provider === 'custom') {
             const customUrl = readInputValue('custom-api-url');
             if (!customUrl) throw new Error('Custom API URL is not provided.');
+            if (!isValidHttpUrl(customUrl)) throw new Error('Custom API URL must use http:// or https://.');
             url = `${customUrl.replace(/\/$/, '')}/models`;
             const apiKey = getKey('custom-api-key');
             if (apiKey) {
@@ -328,7 +361,6 @@ export async function testProviderConnection(
             models = geminiData.models;
         } else if (provider === 'openrouter') {
             const list = Array.isArray(data) ? data : (data as { data?: unknown[] }).data || [];
-            if (!list.length && !Array.isArray(list)) throw new Error('Invalid response from OpenRouter API.');
             successMessage = `OpenRouter key verified! Found ${list.length} models.`;
             models = list;
         } else if (provider === 'groq') {

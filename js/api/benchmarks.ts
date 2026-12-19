@@ -1,7 +1,7 @@
 import YAML from 'yaml';
 import { Config } from '../config.js';
 import type { SchemaDefinition } from '../schema-validator.js';
-import { redactHeaders, type FetchWithRetryFn } from './providers.js';
+import { formatGeminiModelPath, isValidHttpUrl, redactHeaders, type FetchWithRetryFn } from './providers.js';
 import {
     constructJsonSchema,
     extractRawContent,
@@ -125,7 +125,7 @@ export async function makeTestRequest(
     const topP = Config.MODEL_TOP_P;
 
     if (provider === 'gemini') {
-        url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+        url = `https://generativelanguage.googleapis.com/v1beta/models/${formatGeminiModelPath(modelName)}:generateContent`;
         headers = {
             'Content-Type': 'application/json',
             'x-goog-api-key': apiKey
@@ -148,7 +148,11 @@ export async function makeTestRequest(
         const isCustom = provider === 'custom';
         const isGroq = provider === 'groq';
         if (isCustom) {
-            url = readCustomUrl().replace(/\/$/, '') + '/chat/completions';
+            const customUrl = readCustomUrl();
+            if (!customUrl || !isValidHttpUrl(customUrl)) {
+                throw new Error('Custom API URL must use http:// or https://.');
+            }
+            url = customUrl.replace(/\/$/, '') + '/chat/completions';
         } else if (isGroq) {
             url = 'https://api.groq.com/openai/v1/chat/completions';
         } else {
@@ -183,7 +187,8 @@ export async function makeTestRequest(
     const options: RequestInit = {
         method: 'POST',
         headers,
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000)
     };
     const fetchResult = await deps.fetchWithRetry(url, options, payload, 3, 0, null);
 
@@ -250,7 +255,7 @@ export async function testModel(
         const topK = Config.MODEL_TOP_K ?? 0;
 
         if (provider === 'gemini') {
-            url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
+            url = `https://generativelanguage.googleapis.com/v1beta/models/${formatGeminiModelPath(modelName)}:generateContent`;
             headers = {
                 'Content-Type': 'application/json',
                 'x-goog-api-key': apiKey
@@ -278,7 +283,11 @@ export async function testModel(
             const isGroq = provider === 'groq';
 
             if (isCustom) {
-                url = readCustomUrl().replace(/\/$/, '') + '/chat/completions';
+                const customUrl = readCustomUrl();
+                if (!customUrl || !isValidHttpUrl(customUrl)) {
+                    throw new Error('Custom API URL must use http:// or https://.');
+                }
+                url = customUrl.replace(/\/$/, '') + '/chat/completions';
             } else if (isGroq) {
                 url = 'https://api.groq.com/openai/v1/chat/completions';
             } else {
@@ -322,7 +331,12 @@ export async function testModel(
         }
 
         const makeRequest = async (currentPayload: Record<string, unknown>) => {
-            const options: RequestInit = { method: 'POST', headers, body: JSON.stringify(currentPayload) };
+            const options: RequestInit = {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(currentPayload),
+                signal: AbortSignal.timeout(30000)
+            };
             const fetchResult = await deps.fetchWithRetry(url, options, currentPayload, 3, 0, null);
             if (!fetchResult.ok) {
                 return fetchResult;
@@ -331,7 +345,6 @@ export async function testModel(
         };
 
         let reqResult = await makeRequest(payload);
-        const duration = Math.round(performance.now() - startTime);
 
         if (!reqResult.ok && reqResult.status === 400 && payload.response_format) {
             const errText = reqResult.text;
@@ -352,6 +365,7 @@ export async function testModel(
                 reqResult = await makeRequest(payload);
             }
         }
+        const duration = Math.round(performance.now() - startTime);
 
         if (!reqResult.ok) {
             let params = `HTTP ${reqResult.status}`;
@@ -725,9 +739,19 @@ export async function runBenchmark(
 
     onProgress({ phase: 'generate', status: 'running' });
     try {
-        results.generate = await new Promise<TestModelCallbackEvent>((resolve) => {
-            void runModel(provider, apiKey, modelName, resolve).catch(() => {
-                // Error already reported via uiCallback(resolve)
+        results.generate = await new Promise<TestModelCallbackEvent>((resolve, reject) => {
+            let settled = false;
+            const settle = (event: TestModelCallbackEvent) => {
+                if (!settled) {
+                    settled = true;
+                    resolve(event);
+                }
+            };
+            Promise.resolve(runModel(provider, apiKey, modelName, settle)).catch((err) => {
+                if (!settled) {
+                    settled = true;
+                    reject(err);
+                }
             });
         });
         results.generate.success = results.generate.success !== false;

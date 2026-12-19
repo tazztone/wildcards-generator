@@ -41,7 +41,7 @@ export function validate(data: unknown, schema: SchemaNode | null | undefined, p
 
             if (schema.required) {
                 for (const key of schema.required) {
-                    if (!(key in record)) {
+                    if (!Object.prototype.hasOwnProperty.call(record, key)) {
                         errors.push(`${path}: Missing required property "${key}".`);
                     }
                 }
@@ -62,7 +62,7 @@ export function validate(data: unknown, schema: SchemaNode | null | undefined, p
 
         case 'ARRAY':
             if (!Array.isArray(data)) {
-                errors.push(`${path}: Expected an array, but got ${typeof data}.`);
+                errors.push(`${path}: Expected an array, but got ${data === null ? 'null' : typeof data}.`);
                 break;
             }
 
@@ -83,7 +83,7 @@ export function validate(data: unknown, schema: SchemaNode | null | undefined, p
             break;
 
         case 'NUMBER':
-            if (typeof data !== 'number') {
+            if (typeof data !== 'number' || !Number.isFinite(data)) {
                 errors.push(`${path}: Expected a number, but got ${typeof data}.`);
             }
             break;

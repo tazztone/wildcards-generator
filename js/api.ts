@@ -81,6 +81,32 @@ export interface DuplicateResolutionOptions {
     cooldownMs?: number;
 }
 
+function isAbortOrTimeout(err: Error): boolean {
+    return err.name === 'AbortError' || err.name === 'TimeoutError';
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
+    if (!signal) {
+        return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+    if (signal.aborted) {
+        const reason = signal.reason instanceof Error ? signal.reason : new Error('Request timed out or was aborted.');
+        return Promise.reject(reason);
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            const reason = signal.reason instanceof Error ? signal.reason : new Error('Request timed out or was aborted.');
+            reject(reason);
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
+}
+
 export const Api = {
     activeController: null as AbortController | null,
 
@@ -139,6 +165,7 @@ export const Api = {
 
         return JSON.stringify({
             provider,
+            customUrl: provider === 'custom' ? Config.API_URL_CUSTOM || '' : '',
             model,
             globalPrompt,
             userPrompt,
@@ -148,11 +175,10 @@ export const Api = {
 
     _enforceCacheLimit(): void {
         const maxSize = Config.API_CACHE_MAX_SIZE || 50;
-        if (this._requestCache.size > maxSize) {
+        while (this._requestCache.size > maxSize) {
             const oldestKey = this._requestCache.keys().next().value;
-            if (oldestKey !== undefined) {
-                this._requestCache.delete(oldestKey);
-            }
+            if (oldestKey === undefined) break;
+            this._requestCache.delete(oldestKey);
         }
     },
 
@@ -165,7 +191,7 @@ export const Api = {
             id: Date.now() + Math.random().toString(36).slice(2, 7),
             createdAt: Date.now(),
             timestamp: new Date().toLocaleTimeString(),
-            url: String(url || '').replace(/key=[^&]+/, 'key=****'),
+            url: String(url || '').replace(/([?&])key=[^&]+/gi, '$1key=****'),
             payload: deepClone(payload),
             headers: this._redactHeaders(headers),
             status: 'pending',
@@ -250,14 +276,19 @@ export const Api = {
                 console.warn(
                     `API request failed with ${res.status}. Retrying in ${delay}ms... (Attempt ${attempt + 1}/${maxRetries})`
                 );
-                await new Promise((resolve) => setTimeout(resolve, delay));
+                await sleepWithAbort(delay, options.signal);
                 return this._fetchWithRetry(url, options, payload, maxRetries, attempt + 1, logHook);
             }
 
             return { ok: false, res, logId, status: res.status, text: lastText };
         } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
-            if (err.name === 'AbortError') throw err;
+            if (isAbortOrTimeout(err)) {
+                if (logHook && logId) {
+                    logHook.logResponse(logId, err.message, err.name);
+                }
+                throw err;
+            }
             console.error(`Attempt ${attempt + 1} failed:`, err);
 
             if (logHook && logId) {
@@ -267,7 +298,7 @@ export const Api = {
             if (attempt >= maxRetries) throw err;
 
             const delay = Math.pow(2, attempt) * 1000;
-            await new Promise((resolve) => setTimeout(resolve, delay));
+            await sleepWithAbort(delay, options.signal);
             return this._fetchWithRetry(url, options, payload, maxRetries, attempt + 1, logHook);
         }
     },
@@ -352,7 +383,7 @@ export const Api = {
                 return finalResult;
             } catch (error) {
                 const err = error instanceof Error ? error : new Error(String(error));
-                if (err.name === 'AbortError') throw new Error('Request timed out or was aborted.', { cause: error });
+                if (isAbortOrTimeout(err)) throw new Error('Request timed out or was aborted.', { cause: error });
                 console.error('Error calling LLM API:', err);
                 throw err;
             } finally {
@@ -447,42 +478,61 @@ export const Api = {
                 let buffer = '';
                 let streamUsage: Record<string, unknown> | null = null;
 
-                while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
+                const processSseLine = (rawLine: string) => {
+                    const line = rawLine.trimEnd();
+                    if (!line.startsWith('data:')) return;
+                    const data = line.slice(5).trim();
+                    if (!data || data === '[DONE]') return;
 
-                    buffer += decoder.decode(value, { stream: true });
-                    const lines = buffer.split('\n');
-                    buffer = lines.pop() ?? '';
-
-                    for (const line of lines) {
-                        if (line.startsWith('data: ')) {
-                            const data = line.slice(6).trim();
-                            if (data === '[DONE]') continue;
-
-                            try {
-                                const parsed = JSON.parse(data) as ProviderResponseEnvelope;
-                                if (parsed.usage) {
-                                    streamUsage = parsed.usage;
-                                }
-                                const content =
-                                    parsed.choices?.[0]?.delta?.content ||
-                                    parsed.candidates?.[0]?.content?.parts?.[0]?.text ||
-                                    '';
-                                if (content) {
-                                    accumulatedText += content;
-                                    if (onProgress) {
-                                        onProgress({
-                                            text: accumulatedText,
-                                            elapsed: Date.now() - startTime
-                                        });
-                                    }
-                                }
-                            } catch (e) {
-                                console.debug('Failed to parse SSE chunk:', data, e);
+                    try {
+                        const parsed = JSON.parse(data) as ProviderResponseEnvelope;
+                        if (parsed.usage) {
+                            streamUsage = parsed.usage;
+                        }
+                        const content =
+                            parsed.choices?.[0]?.delta?.content ||
+                            parsed.candidates?.[0]?.content?.parts?.[0]?.text ||
+                            '';
+                        if (content) {
+                            accumulatedText += content;
+                            if (onProgress) {
+                                onProgress({
+                                    text: accumulatedText,
+                                    elapsed: Date.now() - startTime
+                                });
                             }
                         }
+                    } catch (e) {
+                        console.debug('Failed to parse SSE chunk:', data, e);
                     }
+                };
+
+                try {
+                    while (true) {
+                        const { done, value } = await reader.read();
+                        if (done) break;
+
+                        buffer += decoder.decode(value, { stream: true });
+                        const lines = buffer.split('\n');
+                        buffer = lines.pop() ?? '';
+
+                        for (const line of lines) {
+                            processSseLine(line);
+                        }
+                    }
+
+                    buffer += decoder.decode();
+                    if (buffer.trim()) {
+                        processSseLine(buffer);
+                    }
+                } catch (streamErr) {
+                    if (reqResult.logId) {
+                        const msg = streamErr instanceof Error ? streamErr.message : String(streamErr);
+                        this.logResponse(reqResult.logId, accumulatedText || null, msg);
+                    }
+                    throw streamErr;
+                } finally {
+                    reader.cancel().catch(() => {});
                 }
 
                 const resultObj: ProviderResponseEnvelope = { text: accumulatedText };
@@ -508,7 +558,7 @@ export const Api = {
                 return finalResult;
             } catch (error) {
                 const err = error instanceof Error ? error : new Error(String(error));
-                if (err.name === 'AbortError') throw new Error('Request timed out or was aborted.', { cause: error });
+                if (isAbortOrTimeout(err)) throw new Error('Request timed out or was aborted.', { cause: error });
                 console.error('Error calling LLM API (streaming):', err);
                 throw err;
             } finally {
@@ -863,10 +913,10 @@ Return a JSON array with your classifications. Be concise.`;
 
     _parseResponse(result: ProviderResponseEnvelope | null | undefined, schema?: SchemaDefinition): unknown {
         const endpoint =
+            Config.API_ENDPOINT ||
             (typeof document !== 'undefined'
                 ? (document.getElementById('api-endpoint') as HTMLSelectElement | null)?.value
                 : '') ||
-            Config.API_ENDPOINT ||
             'openrouter';
         return parseProviderResponse(result, schema, endpoint, this._extractPartialJson.bind(this));
     },

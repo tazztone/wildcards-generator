@@ -131,7 +131,8 @@ export function constructJsonSchema(generationConfig?: GenerationConfig): JsonSc
                 items: { type: 'string' }
             }
         },
-        required: ['items']
+        required: ['items'],
+        additionalProperties: false
     };
 
     if (!generationConfig || !generationConfig.responseSchema) {
@@ -216,7 +217,11 @@ export function parseProviderResponse(
         } else if (endpoint === 'openrouter' || endpoint === 'custom' || endpoint === 'groq') {
             contentStr = result?.choices?.[0]?.message?.content?.trim() || '';
             const match = /```(?:json)?\s*([\s\S]*?)\s*```/.exec(contentStr);
-            if (match) contentStr = match[1];
+            if (match) {
+                contentStr = match[1];
+            } else if (/^```(?:json)?\s*/i.test(contentStr)) {
+                contentStr = contentStr.replace(/^```(?:json)?\s*/i, '');
+            }
         }
 
         if (!contentStr) {
@@ -236,8 +241,8 @@ export function parseProviderResponse(
         // Unwrap common object envelopes (e.g., OpenAI/LMStudio json_schema `{ items: [...] }`) before validating array schemas
         if (schema?.type === 'ARRAY' && content && typeof content === 'object' && !Array.isArray(content)) {
             const record = content as Record<string, unknown>;
-            const unwrapped = record.items || record.wildcards || record.categories;
-            if (Array.isArray(unwrapped)) {
+            const unwrapped = [record.items, record.wildcards, record.categories].find(Array.isArray);
+            if (unwrapped) {
                 content = unwrapped;
             }
         }
@@ -297,8 +302,8 @@ export function parseTestResponse(
 
         if (schema?.type === 'ARRAY' && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
             const record = parsed as Record<string, unknown>;
-            const unwrapped = record.items || record.wildcards || record.categories;
-            if (Array.isArray(unwrapped)) {
+            const unwrapped = [record.items, record.wildcards, record.categories].find(Array.isArray);
+            if (unwrapped) {
                 parsed = unwrapped;
             }
         }

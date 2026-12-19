@@ -43,7 +43,10 @@ export function showNotificationDialog(
     elements.dialogMessage.innerHTML = '';
     let inputElement: HTMLInputElement | null = null;
 
-    if (message.trim().startsWith('<')) {
+    const isHtmlMessage = /^<(?:div|p|span|ul|ol|li|strong|em|b|i|br|h[1-6]|table|section|label|button|form|input|select|textarea)\b/i.test(
+        message.trim()
+    );
+    if (isHtmlMessage) {
         elements.dialogMessage.classList.remove('whitespace-pre-wrap');
         const purifier = (typeof window !== 'undefined' && window.DOMPurify) || DOMPurify;
         if (purifier && typeof purifier.sanitize === 'function') {
@@ -63,7 +66,9 @@ export function showNotificationDialog(
         inputElement.type = 'text';
         inputElement.className = 'bg-gray-900 border border-gray-600 rounded-md p-2 text-sm w-full mt-2';
         elements.dialogMessage.appendChild(inputElement);
-        setTimeout(() => inputElement?.focus(), 100);
+        setTimeout(() => {
+            if (elements.dialog.open) inputElement?.focus();
+        }, 100);
     }
 
     elements.dialogConfirmButtons.classList.toggle('hidden', !isConfirmation && !customButtons);
@@ -103,7 +108,9 @@ export function showNotificationDialog(
         'input:not([type="hidden"]), textarea, select'
     );
     if (firstInput) {
-        setTimeout(() => firstInput.focus(), 50);
+        setTimeout(() => {
+            if (elements.dialog.open) firstInput.focus();
+        }, 50);
     }
 }
 

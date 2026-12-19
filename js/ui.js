@@ -2,6 +2,7 @@ import { State } from './state.js';
 import { sanitize, escapeHtml, debounce, truncate } from './utils.js';
 import { Config, saveConfig, saveApiKey, getEffectivePrompt, setCustomPrompt, isUsingDefault, resetToDefault } from './config.js';
 import { Api } from './api.js';
+import { isValidHttpUrl } from './api/providers.js';
 import {
     showNotificationDialog,
     showToastNotification,
@@ -1075,7 +1076,7 @@ export const UI = {
     switchStorageProfile(profileName) {
         // Save current profile data first
         if (typeof State !== 'undefined') {
-            State.save();
+            State.flushState();
         }
 
         // Update config and reload
@@ -1129,7 +1130,9 @@ export const UI = {
         this.saveStorageProfiles(profiles);
 
         // Clear profile data from localStorage
-        const baseKey = Config.STORAGE_KEY || 'wildcardGeneratorState_v12';
+        const baseKey = (Config.STORAGE_KEY || 'wildcardGeneratorState_v12').replace(/_[^_]+$/, (suffix) =>
+            suffix === `_${Config.STORAGE_PROFILE}` ? '' : suffix
+        );
         const profileKey = `${baseKey}_${name}`;
         localStorage.removeItem(profileKey);
         localStorage.removeItem(`${profileKey}_history`);
@@ -1302,7 +1305,15 @@ export const UI = {
                 }
                 // Bind Save Logic
                 urlSection.querySelector('input').addEventListener('change', (e) => {
-                    Config.API_URL_CUSTOM = /** @type {HTMLInputElement} */ (e.target).value;
+                    const input = /** @type {HTMLInputElement} */ (e.target);
+                    const value = input.value.trim();
+                    if (value && !isValidHttpUrl(value)) {
+                        input.classList.add('input-error');
+                        this.showToast('Custom API URL must start with http:// or https://', 'error');
+                        return;
+                    }
+                    input.classList.remove('input-error');
+                    Config.API_URL_CUSTOM = value;
                     saveConfig();
                 });
             }
@@ -1392,14 +1403,19 @@ export const UI = {
             const handleSaveKey = (showToast = false) => {
                 const key = apiKeyInput.value.trim();
                 const persist = rememberCheckbox.checked;
-                saveApiKey(p.id, key, persist).then(validation => {
-                    if (!validation.isValid) {
-                        apiKeyInput.classList.add('input-error');
-                        if (showToast) this.showToast(validation.error, 'warning');
-                    } else {
-                        apiKeyInput.classList.remove('input-error');
-                    }
-                });
+                saveApiKey(p.id, key, persist)
+                    .then(validation => {
+                        if (!validation.isValid) {
+                            apiKeyInput.classList.add('input-error');
+                            if (showToast) this.showToast(validation.error, 'warning');
+                        } else {
+                            apiKeyInput.classList.remove('input-error');
+                        }
+                    })
+                    .catch(err => {
+                        console.error(`Failed to save API key for ${p.id}:`, err);
+                        if (showToast) this.showToast('Failed to save API key securely', 'error');
+                    });
             };
 
             apiKeyInput.addEventListener('input', () => {
@@ -1440,13 +1456,13 @@ export const UI = {
                 modelInput.value = Config[configModelKey];
             }
 
-            const saveModelName = () => {
+            const saveModelName = debounce(() => {
                 Config[configModelKey] = modelInput.value;
                 saveConfig();
-            };
+            }, 300);
 
             modelInput.addEventListener('input', saveModelName);
-            modelInput.addEventListener('change', saveModelName);
+            modelInput.addEventListener('change', () => saveModelName.flush());
 
             // Initial check
             setTimeout(updateClearBtn, 100);
@@ -1989,12 +2005,13 @@ export const UI = {
         let categoryCount = 0;
         let wildcardCount = 0;
         const countData = (data) => {
-            Object.keys(data).filter(k => k !== 'instruction').forEach(key => {
+            Object.keys(data).filter(k => k !== 'instruction' && k !== '_id').forEach(key => {
                 const item = data[key];
+                if (!item || typeof item !== 'object') return;
                 if (item.wildcards && Array.isArray(item.wildcards)) {
                     categoryCount++;
                     wildcardCount += item.wildcards.length;
-                } else if (typeof item === 'object' && item !== null) {
+                } else {
                     countData(item);
                 }
             });
@@ -2398,7 +2415,7 @@ export const UI = {
         });
 
         // Sort: Free ones first? Or just alphabetical?
-        filtered.sort((a, b) => a.id.localeCompare(b.id));
+        filtered.sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
 
         filtered.forEach(m => {
             const option = document.createElement('option');
@@ -2409,7 +2426,7 @@ export const UI = {
 
         // Update count helper?
         const loadingInd = document.getElementById(`${provider}-model-loading-indicator`);
-        if (filtered.length === 0 && models.length > 0) {
+        if (loadingInd && filtered.length === 0 && models.length > 0) {
             loadingInd.textContent = `0 models (Hidden by filters)`;
             loadingInd.classList.remove('text-green-400');
             loadingInd.classList.add('text-orange-400');

@@ -3,6 +3,10 @@ import JSZip from 'jszip';
 import { State } from '../state.js';
 import { UI } from '../ui.js';
 import { Config, saveConfig, exportConfigForDebug } from '../config.js';
+import { isValidHttpUrl } from '../api/providers.js';
+import { clearKeyFromDB } from '../crypto.js';
+
+const VALID_ENDPOINTS = new Set(['gemini', 'openrouter', 'groq', 'custom']);
 
 const UNSAFE_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const YAML_RESERVED_SCALARS = /^(?:true|false|yes|no|on|off|null|~|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|0x[\da-fA-F]+|0o[0-7]+|\.inf|-\.inf|\.nan)$/i;
@@ -70,6 +74,19 @@ export const ImportExport = {
         }
     },
 
+    _sanitizeZipSegment(segment: string): string {
+        const noControl = Array.from(String(segment || ''))
+            .filter(ch => ch.charCodeAt(0) >= 32)
+            .join('');
+        const cleaned = noControl
+            .replace(/[\\/]+/g, '_')
+            .replace(/^\.+$/, '_')
+            .replace(/\.\./g, '_')
+            .replace(/[<>:"|?*]/g, '_')
+            .trim();
+        return cleaned || 'untitled';
+    },
+
     async handleExportZIP(): Promise<void> {
         try {
             State.flushState();
@@ -83,17 +100,19 @@ export const ImportExport = {
                     zip.file(`${prefix || 'root'}.txt`, content);
                 }
                 Object.keys(data)
-                    .filter(k => k !== 'instruction' && k !== 'wildcards' && k !== '_id')
+                    .filter(k => k !== 'instruction' && k !== 'wildcards' && k !== '_id' && !UNSAFE_MERGE_KEYS.has(k))
                     .forEach(key => {
                         const item = data[key];
                         if (typeof item === 'object' && item !== null) {
-                            addToZip(item, prefix ? `${prefix}/${key}` : key);
+                            const safeSegment = this._sanitizeZipSegment(key);
+                            addToZip(item, prefix ? `${prefix}/${safeSegment}` : safeSegment);
                         }
                     });
             };
 
             for (const [key, data] of Object.entries(wildcards)) {
-                addToZip(data, key);
+                if (UNSAFE_MERGE_KEYS.has(key)) continue;
+                addToZip(data, this._sanitizeZipSegment(key));
             }
 
             const progressToast = UI.showToast('Generating ZIP: 0%', 'info', 0);
@@ -129,6 +148,7 @@ export const ImportExport = {
                 apiEndpoint: Config.API_ENDPOINT,
                 modelNameGemini: Config.MODEL_NAME_GEMINI,
                 modelNameOpenrouter: Config.MODEL_NAME_OPENROUTER,
+                modelNameGroq: Config.MODEL_NAME_GROQ,
                 modelNameCustom: Config.MODEL_NAME_CUSTOM,
                 apiUrlCustom: Config.API_URL_CUSTOM,
                 historyLimit: Config.HISTORY_LIMIT,
@@ -210,11 +230,16 @@ export const ImportExport = {
                         const firstKey = Object.keys(simpleParsed.wildcards)[0];
                         if (
                             firstKey &&
+                            !UNSAFE_MERGE_KEYS.has(firstKey) &&
                             simpleParsed.wildcards[firstKey] &&
                             (simpleParsed.wildcards[firstKey].instruction !== undefined ||
                                 simpleParsed.wildcards[firstKey].wildcards !== undefined)
                         ) {
-                            processedData = simpleParsed.wildcards;
+                            const wrappedSafe: Record<string, any> = {};
+                            this._deepMerge(wrappedSafe, simpleParsed.wildcards);
+                            processedData = wrappedSafe;
+                        } else if (processedData && typeof processedData.wildcards === 'object' && !Array.isArray(processedData.wildcards)) {
+                            processedData = processedData.wildcards;
                         }
                     }
 
@@ -223,8 +248,12 @@ export const ImportExport = {
                     }
 
                     this._deepMerge(combinedProcessedData, processedData);
-                    if (simpleParsed && simpleParsed.systemPrompt) combinedSimpleParsed.systemPrompt = simpleParsed.systemPrompt;
-                    if (simpleParsed && simpleParsed.suggestItemPrompt) combinedSimpleParsed.suggestItemPrompt = simpleParsed.suggestItemPrompt;
+                    if (typeof simpleParsed?.systemPrompt === 'string') {
+                        combinedSimpleParsed.systemPrompt = simpleParsed.systemPrompt;
+                    }
+                    if (typeof simpleParsed?.suggestItemPrompt === 'string') {
+                        combinedSimpleParsed.suggestItemPrompt = simpleParsed.suggestItemPrompt;
+                    }
 
                     validFilesCount++;
                 } catch (err) {
@@ -282,14 +311,16 @@ export const ImportExport = {
             if (typeof parsedData.wildcards !== 'object' || parsedData.wildcards === null || Array.isArray(parsedData.wildcards)) {
                 throw new Error('The "wildcards" property must be an object of categories');
             }
-            for (const category in parsedData.wildcards) {
+            for (const category of Object.keys(parsedData.wildcards)) {
+                if (UNSAFE_MERGE_KEYS.has(category)) continue;
                 const val = parsedData.wildcards[category];
                 if (!Array.isArray(val) && (typeof val !== 'object' || val === null)) {
                     throw new Error(`Category "${category}" must be an array of strings or an object with wildcards property`);
                 }
             }
         } else {
-            for (const category in parsedData) {
+            for (const category of Object.keys(parsedData)) {
+                if (UNSAFE_MERGE_KEYS.has(category)) continue;
                 const val = parsedData[category];
                 if (!Array.isArray(val) && (typeof val !== 'object' || val === null)) {
                     throw new Error(`Invalid category "${category}": must be an array or object`);
@@ -368,17 +399,23 @@ export const ImportExport = {
             const text = await file.text();
             const config = JSON.parse(text);
 
-            if (config.apiEndpoint && typeof config.apiEndpoint === 'string') {
+            if (typeof config.apiEndpoint === 'string' && VALID_ENDPOINTS.has(config.apiEndpoint)) {
                 Config.API_ENDPOINT = config.apiEndpoint;
             }
-            if (config.modelNameGemini) Config.MODEL_NAME_GEMINI = config.modelNameGemini;
-            if (config.modelNameOpenrouter) Config.MODEL_NAME_OPENROUTER = config.modelNameOpenrouter;
-            if (config.modelNameCustom) Config.MODEL_NAME_CUSTOM = config.modelNameCustom;
-            if (config.apiUrlCustom) Config.API_URL_CUSTOM = config.apiUrlCustom;
-            if (typeof config.historyLimit === 'number' && config.historyLimit > 0) {
+            if (typeof config.modelNameGemini === 'string') Config.MODEL_NAME_GEMINI = config.modelNameGemini;
+            if (typeof config.modelNameOpenrouter === 'string') Config.MODEL_NAME_OPENROUTER = config.modelNameOpenrouter;
+            if (typeof config.modelNameGroq === 'string') Config.MODEL_NAME_GROQ = config.modelNameGroq;
+            if (typeof config.modelNameCustom === 'string') Config.MODEL_NAME_CUSTOM = config.modelNameCustom;
+            if (typeof config.apiUrlCustom === 'string') {
+                if (!isValidHttpUrl(config.apiUrlCustom)) {
+                    throw new Error('apiUrlCustom must use http:// or https://');
+                }
+                Config.API_URL_CUSTOM = config.apiUrlCustom;
+            }
+            if (typeof config.historyLimit === 'number' && Number.isFinite(config.historyLimit) && config.historyLimit > 0) {
                 Config.HISTORY_LIMIT = config.historyLimit;
             }
-            if (typeof config.searchDebounceDelay === 'number' && config.searchDebounceDelay >= 0) {
+            if (typeof config.searchDebounceDelay === 'number' && Number.isFinite(config.searchDebounceDelay) && config.searchDebounceDelay >= 0) {
                 Config.SEARCH_DEBOUNCE_DELAY = config.searchDebounceDelay;
             }
 
@@ -400,13 +437,25 @@ export const ImportExport = {
     },
 
     handleResetSettings(): void {
-        UI.showNotification('Reset all settings and API keys? Wildcard data will stay.', true, () => {
+        UI.showNotification('Reset all settings and API keys? Wildcard data will stay.', true, async () => {
             localStorage.removeItem(Config.CONFIG_STORAGE_KEY);
             localStorage.removeItem('wildcards_api_key_openrouter');
             localStorage.removeItem('wildcards_api_key_gemini');
             localStorage.removeItem('wildcards_api_key_groq');
             localStorage.removeItem('wildcards_api_key_custom');
             localStorage.removeItem('wildcards_last_api_verify');
+            Object.keys(sessionStorage)
+                .filter(k => k.startsWith('wildcard'))
+                .forEach(k => sessionStorage.removeItem(k));
+            Config.GEMINI_API_KEY = '';
+            Config.OPENROUTER_API_KEY = '';
+            Config.GROQ_API_KEY = '';
+            Config.CUSTOM_API_KEY = '';
+            try {
+                await clearKeyFromDB();
+            } catch (e) {
+                console.warn('Failed to clear encryption key from IndexedDB:', e);
+            }
 
             UI.showNotification('Settings reset. Reloading...', false);
             setTimeout(() => window.location.reload(), 1000);

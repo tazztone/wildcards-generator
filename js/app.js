@@ -8,8 +8,11 @@ import { ImportExport } from './modules/import-export.js';
 import { Settings } from './modules/settings.js';
 import { Mindmap } from './modules/mindmap.js';
 import { TemplateEngine } from './template-engine.js';
+import { clearKeyFromDB } from './crypto.js';
+import { Logger } from './logger.js';
 
 const INVALID_NAME_CHARS = /[:{}\[\]#,*!|>'\"%@\`\\?\/]/;
+const RESERVED_NODE_NAMES = new Set(['__proto__', 'constructor', 'prototype', 'instruction', '_id', 'wildcards']);
 
 // TODO: Add keyboard navigation focus management for accessibility (WCAG 2.1)
 
@@ -589,14 +592,14 @@ export const App = {
             // Reset Options
             if (target.matches('#reset-localstorage')) {
                 UI.showNotification('Clear all saved data from localStorage?\nThis includes remembered API keys and settings.', true, () => {
-                    const keys = Object.keys(localStorage).filter(k => k.startsWith('wildcards'));
+                    const keys = Object.keys(localStorage).filter(k => k.startsWith('wildcard'));
                     keys.forEach(k => localStorage.removeItem(k));
                     UI.showToast(`Cleared ${keys.length} localStorage items`, 'success');
                 });
             }
             if (target.matches('#reset-sessionstorage')) {
                 UI.showNotification('Clear session storage?\nThis includes temporary API keys and UI state.', true, () => {
-                    const keys = Object.keys(sessionStorage).filter(k => k.startsWith('wildcards'));
+                    const keys = Object.keys(sessionStorage).filter(k => k.startsWith('wildcard'));
                     keys.forEach(k => sessionStorage.removeItem(k));
                     UI.showToast(`Cleared ${keys.length} sessionStorage items`, 'success');
                 });
@@ -617,10 +620,16 @@ export const App = {
             }
             // Factory Reset
             if (target.matches('#factory-reset-btn')) {
-                UI.showNotification('⚠️ Factory Reset? This will delete ALL wildcards and settings. Cannot be undone.', true, () => {
-                    // UI.toggleOverflowMenu(false); // No longer needed
+                UI.showNotification('⚠️ Factory Reset? This will delete ALL wildcards and settings. Cannot be undone.', true, async () => {
                     localStorage.clear();
                     sessionStorage.clear();
+                    await Promise.allSettled([
+                        clearKeyFromDB(),
+                        Logger.clear(),
+                        typeof caches !== 'undefined'
+                            ? caches.keys().then(keys => Promise.all(keys.map(k => caches.delete(k))))
+                            : Promise.resolve()
+                    ]);
                     window.location.reload();
                 });
             }
@@ -1264,12 +1273,20 @@ export const App = {
                 .sort((a, b) => b - a);
 
             if (indices.length > 0) {
-                State.saveStateToHistory();
                 const obj = State.getObjectByPath(path);
-                indices.forEach(idx => {
-                    obj.wildcards.splice(idx, 1);
-                });
-                // Proxy will trigger update
+                if (!obj || !Array.isArray(obj.wildcards)) return;
+                State.saveStateToHistory();
+                State._suppressAutoSort = true;
+                try {
+                    indices.forEach(idx => {
+                        if (!Number.isNaN(idx) && idx >= 0 && idx < obj.wildcards.length) {
+                            obj.wildcards.splice(idx, 1);
+                        }
+                    });
+                } finally {
+                    State._suppressAutoSort = false;
+                }
+                obj.wildcards.sort((a, b) => String(a || '').localeCompare(String(b || '')));
                 UI.showToast(`Deleted ${indices.length} items`, 'success');
             }
         }
@@ -1324,8 +1341,11 @@ export const App = {
 
     handleContainerChange(e) {
         if (e.target.matches('.custom-instructions-input')) {
-            const path = e.target.closest('[data-path]').dataset.path;
+            const pathEl = e.target.closest('[data-path]');
+            if (!pathEl) return;
+            const path = pathEl.dataset.path;
             const obj = State.getObjectByPath(path);
+            if (!obj) return;
             obj.instruction = e.target.value; // Proxy triggers update
         }
     },
@@ -1340,26 +1360,31 @@ export const App = {
 
             // Check if it's a chip (wildcard item) or title
             if (e.target.closest('.chip')) {
-                const index = e.target.closest('.chip').dataset.index;
+                const index = parseInt(e.target.closest('.chip').dataset.index, 10);
                 const obj = State.getObjectByPath(path);
-                if (obj.wildcards[index] !== val) {
-                    State.saveStateToHistory();
-                    obj.wildcards[index] = val; // Nested proxy update
-                    // Sort logic is now handled in the state proxy trap.
+                if (obj && Array.isArray(obj.wildcards) && !Number.isNaN(index) && index >= 0 && index < obj.wildcards.length) {
+                    if (!val) {
+                        e.target.textContent = obj.wildcards[index];
+                    } else if (obj.wildcards[index] !== val) {
+                        State.saveStateToHistory();
+                        obj.wildcards[index] = val; // Nested proxy update
+                        // Sort logic is now handled in the state proxy trap.
+                    }
                 }
             } else if (e.target.classList.contains('category-name') || e.target.classList.contains('wildcard-name')) {
                 // Rename Key
                 const oldKey = path.split('/').pop();
                 const newKey = val.replace(/\s+/g, '_');
                 if (oldKey !== newKey && newKey) {
-                    if (INVALID_NAME_CHARS.test(newKey)) {
-                        UI.showToast('Invalid characters in name', 'error');
+                    if (INVALID_NAME_CHARS.test(newKey) || RESERVED_NODE_NAMES.has(newKey)) {
+                        UI.showToast('Invalid or reserved category name', 'error');
                         e.target.textContent = oldKey.replace(/_/g, ' ');
                         return;
                     }
 
                     const parent = State.getParentObjectByPath(path);
-                    if (parent[newKey]) {
+                    if (!parent) return;
+                    if (Object.prototype.hasOwnProperty.call(parent, newKey)) {
                         UI.showToast('Name already exists', 'error');
                         e.target.textContent = oldKey.replace(/_/g, ' ');
                         return;
@@ -1716,7 +1741,11 @@ export const App = {
 
             for (const name of names) {
                 const key = name.replace(/\s+/g, '_');
-                if (State.state.wildcards[key]) {
+                if (RESERVED_NODE_NAMES.has(key)) {
+                    UI.showToast(`"${name}" is a reserved name`, 'error');
+                    continue;
+                }
+                if (Object.prototype.hasOwnProperty.call(State.state.wildcards, key)) {
                     UI.showToast(`Category "${name}" already exists`, 'error');
                     continue;
                 }
@@ -1763,6 +1792,10 @@ export const App = {
 
             for (const name of names) {
                 const key = name.replace(/\s+/g, '_');
+                if (RESERVED_NODE_NAMES.has(key)) {
+                    UI.showToast(`"${name}" is a reserved name`, 'error');
+                    continue;
+                }
                 if (parent[key]) {
                     UI.showToast(`"${name}" exists already`, 'error');
                     continue;

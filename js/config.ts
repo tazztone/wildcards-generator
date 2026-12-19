@@ -61,6 +61,9 @@ export interface AppConfig {
     [key: string]: any;
 }
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_PROVIDERS = new Set(['gemini', 'openrouter', 'groq', 'custom']);
+
 const CONFIG_CONSTANTS = {
     CONFIG_STORAGE_KEY: 'wildcardGeneratorConfig_v1',
     STORAGE_KEY: 'wildcardGeneratorState_v12',
@@ -193,7 +196,7 @@ export async function loadConfig(): Promise<void> {
                 } else {
                     let scrubbed = false;
                     for (const key of Object.keys(parsedConfig)) {
-                        if (key.includes('API_KEY')) {
+                        if (key.includes('API_KEY') || UNSAFE_KEYS.has(key)) {
                             delete parsedConfig[key];
                             scrubbed = true;
                         }
@@ -252,7 +255,7 @@ export async function loadConfig(): Promise<void> {
         Config.CUSTOM_API_KEY = await loadKey('custom');
     } catch (error) {
         console.error('Failed to load configuration:', error);
-        Object.assign(Config, CONFIG_CONSTANTS);
+        Object.assign(Config, ALL_DEFAULTS);
     }
 }
 
@@ -278,13 +281,14 @@ export async function saveConfig(): Promise<void> {
 }
 
 export function updateConfigValue(key: string, value: unknown): void {
-    if (typeof value === 'number' && Number.isNaN(value)) return;
+    if (typeof value === 'number' && !Number.isFinite(value)) return;
     if (typeof value === 'string' && value.trim() === '') return;
+    if (UNSAFE_KEYS.has(key) || key.includes('API_KEY') || key.startsWith('DEFAULT_')) return;
 
     if (Object.prototype.hasOwnProperty.call(Config, key)) {
         if (typeof Config[key] === 'number') {
             const parsed = Number(value);
-            if (!Number.isNaN(parsed)) {
+            if (Number.isFinite(parsed)) {
                 Config[key] = parsed;
             } else {
                 return;
@@ -343,12 +347,16 @@ export function isValidApiKeyFormat(provider: string, key: unknown): ApiKeyForma
 }
 
 export async function saveApiKey(provider: string, key: string, persist: boolean): Promise<ApiKeyFormatValidation> {
-    const validation = isValidApiKeyFormat(provider, key);
+    const normalizedProvider = typeof provider === 'string' ? provider.toLowerCase() : '';
+    if (!VALID_PROVIDERS.has(normalizedProvider)) {
+        return { isValid: false, error: `Unknown provider: ${provider}` };
+    }
+    const validation = isValidApiKeyFormat(normalizedProvider, key);
 
-    const configKey = `${provider.toUpperCase()}_API_KEY`;
+    const configKey = `${normalizedProvider.toUpperCase()}_API_KEY`;
     Config[configKey] = key;
 
-    const storageKey = `wildcards_api_key_${provider}`;
+    const storageKey = `wildcards_api_key_${normalizedProvider}`;
     if (persist) {
         const encryptedData = await encrypt(key);
         if (encryptedData) {

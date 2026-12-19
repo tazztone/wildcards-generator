@@ -1,4 +1,5 @@
 import { Config } from './config.js';
+import { redactHeaders } from './api/providers.js';
 
 const DB_NAME = 'wildcards_db';
 const STORE_NAME = 'api_logs';
@@ -31,14 +32,20 @@ export interface LogQueryOptions {
  */
 export const Logger = {
     db: null as IDBDatabase | null,
+    _initPromise: null as Promise<void> | null,
+    _pruning: false,
 
     async init(): Promise<void> {
-        return new Promise((resolve, reject) => {
+        if (this.db) return;
+        if (this._initPromise) return this._initPromise;
+
+        this._initPromise = new Promise<void>((resolve, reject) => {
             const request = indexedDB.open(DB_NAME, DB_VERSION);
 
             request.onerror = (event) => {
                 const target = event.target as IDBOpenDBRequest;
                 console.error('Logger: Database error', target.error);
+                this._initPromise = null;
                 reject(target.error);
             };
 
@@ -64,6 +71,8 @@ export const Logger = {
                 }
             };
         });
+
+        return this._initPromise;
     },
 
     async logRequest(entry: LogEntry): Promise<void> {
@@ -149,8 +158,8 @@ export const Logger = {
             const index = store.indexNames.contains('created_at') ? store.index('created_at') : store.index('startTime');
 
             let range: IDBKeyRange | null = null;
-            if (start || end) {
-                range = IDBKeyRange.bound(start || 0, end || Date.now() + 86400000);
+            if (start !== undefined || end !== undefined) {
+                range = IDBKeyRange.bound(start ?? 0, end ?? Date.now() + 86400000);
             }
 
             const request = index.openCursor(range, 'prev');
@@ -201,18 +210,39 @@ export const Logger = {
         if (!entries || !Array.isArray(entries)) throw new Error('Invalid log data');
         if (!this.db) await this.init();
         const db = this.db!;
+        const maxEntries = Config.LOG_MAX_ENTRIES || 5000;
+        const boundedEntries = entries.slice(-maxEntries);
 
         return new Promise((resolve, reject) => {
             const transaction = db.transaction([STORE_NAME], 'readwrite');
             const store = transaction.objectStore(STORE_NAME);
             let processed = 0;
 
-            transaction.oncomplete = () => resolve(processed);
+            transaction.oncomplete = () => {
+                void this._pruneLogs();
+                resolve(processed);
+            };
             transaction.onerror = (e) => reject((e.target as IDBTransaction).error);
 
-            entries.forEach(entry => {
-                if (entry.id && entry.url && entry.timestamp) {
-                    store.put(entry);
+            boundedEntries.forEach(entry => {
+                if (
+                    entry &&
+                    typeof entry === 'object' &&
+                    typeof entry.id === 'string' &&
+                    typeof entry.url === 'string' &&
+                    typeof entry.timestamp === 'string'
+                ) {
+                    const sanitizedEntry: LogEntry = {
+                        ...entry,
+                        url: entry.url.replace(/([?&])key=[^&]+/gi, '$1key=****'),
+                        headers: entry.headers && typeof entry.headers === 'object'
+                            ? redactHeaders(entry.headers)
+                            : {},
+                        createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : Date.now(),
+                        startTime: typeof entry.startTime === 'number' ? entry.startTime : 0,
+                        status: typeof entry.status === 'string' ? entry.status : 'unknown'
+                    };
+                    store.put(sanitizedEntry);
                     processed++;
                 }
             });
@@ -253,27 +283,36 @@ export const Logger = {
     },
 
     async _pruneLogs(): Promise<void> {
-        if (!this.db) return;
-        const maxEntries = Config.LOG_MAX_ENTRIES || 5000;
-        const count = await this._count();
-        if (count <= maxEntries) return;
+        if (!this.db || this._pruning) return;
+        this._pruning = true;
+        try {
+            const maxEntries = Config.LOG_MAX_ENTRIES || 5000;
+            const count = await this._count();
+            if (count <= maxEntries) return;
 
-        const toDelete = count - maxEntries;
-        const transaction = this.db.transaction([STORE_NAME], 'readwrite');
-        const store = transaction.objectStore(STORE_NAME);
-        const index = store.indexNames.contains('created_at') ? store.index('created_at') : store.index('startTime');
+            const toDelete = count - maxEntries;
+            await new Promise<void>((resolve) => {
+                const transaction = this.db!.transaction([STORE_NAME], 'readwrite');
+                const store = transaction.objectStore(STORE_NAME);
+                const index = store.indexNames.contains('created_at') ? store.index('created_at') : store.index('startTime');
 
-        const request = index.openCursor();
-        let deleted = 0;
+                const request = index.openCursor();
+                let deleted = 0;
 
-        request.onsuccess = (event) => {
-            const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
-            if (cursor && deleted < toDelete) {
-                cursor.delete();
-                deleted++;
-                cursor.continue();
-            }
-        };
+                request.onsuccess = (event) => {
+                    const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
+                    if (cursor && deleted < toDelete) {
+                        cursor.delete();
+                        deleted++;
+                        cursor.continue();
+                    }
+                };
+                transaction.oncomplete = () => resolve();
+                transaction.onerror = () => resolve();
+            });
+        } finally {
+            this._pruning = false;
+        }
     },
 
     async _count(): Promise<number> {
